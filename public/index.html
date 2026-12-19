@@ -123,7 +123,7 @@
     </div>
     <div class="manual" id="manual">
       <h3>Manual measuring</h3>
-      <p class="note">Step through the frames with <kbd>←</kbd> <kbd>→</kbd>, or hold <kbd>Shift</kbd> to jump 10 frames. Press <kbd>Space</kbd> on the frame where the <b class="c-ref">computer screen</b> starts to change, then press <kbd>Space</kbd> again on the frame where the <b class="c-fpv">goggles</b> change. The latency is calculated right away. <kbd>Esc</kbd> cancels a started measurement, <kbd>Backspace</kbd> deletes the last one, and <kbd>P</kbd> plays or pauses.</p>
+      <p class="note">Step through the frames with <kbd>←</kbd> <kbd>→</kbd>, or hold <kbd>Shift</kbd> to jump 10 frames. Press <kbd>Space</kbd> three times for each flash: <b>1.</b> where the <b class="c-ref">computer screen</b> starts to change, <b>2.</b> where the <b class="c-fpv">goggles</b> start to change (first pixel), and <b>3.</b> where the whole goggles image has changed. <kbd>Backspace</kbd> undoes the last mark, <kbd>Esc</kbd> cancels the flash you are marking, and <kbd>P</kbd> plays or pauses.</p>
       <div class="mstatus">
         <button class="btn small" id="markBtn">Mark this frame <kbd>Space</kbd></button>
         <span id="mStatus"></span>
@@ -132,7 +132,7 @@
         <div class="kpis small" id="mKpis"></div>
         <div class="tablewrap mtable">
           <table id="mTable">
-            <thead><tr><th>#</th><th>Screen changes</th><th>Goggles change</th><th>Frames</th><th>Latency</th><th></th></tr></thead>
+            <thead><tr><th>#</th><th>Screen</th><th>Goggles start</th><th>Goggles whole</th><th>First pixel</th><th>Whole image</th><th></th></tr></thead>
             <tbody></tbody>
           </table>
         </div>

@@ -373,8 +373,8 @@ document.addEventListener('keydown', e => {
   if (tg.matches('input[type=range]') && e.key !== ' ') return; // the slider moves itself with the arrows
   if (e.key === ' ') { e.preventDefault(); if (tg.blur && tg !== document.body) tg.blur(); markFrame(); }
   else if (e.key === 'p' || e.key === 'P') { e.preventDefault(); if (PB.on) stopPlay(); else play(); }
-  else if (e.key === 'Escape' && M.start != null) { M.start = null; renderManual(); }
-  else if (e.key === 'Backspace' && M.list.length) { e.preventDefault(); M.list.pop(); renderManual(); }
+  else if (e.key === 'Escape' && M.marks.length) { M.marks = []; renderManual(); }
+  else if (e.key === 'Backspace' && (M.marks.length || M.list.length)) { e.preventDefault(); if (M.marks.length) M.marks.pop(); else M.list.pop(); renderManual(); }
   else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
     e.preventDefault();
     const p = clamp(P.want + (e.key === 'ArrowLeft' ? -1 : 1) * (e.shiftKey ? 10 : 1), 0, V.n - 1);
@@ -410,7 +410,7 @@ SETTINGS.forEach(id => {
 
 function resetCalc() {
   stopPlay();
-  M.start = null; M.list = []; renderManual();
+  M.marks = []; M.list = []; renderManual();
   if (V?.video) { URL.revokeObjectURL(V.video.src); V.video.remove(); }
   V = null; A = null; R = null; selEv = -1;
   boxes.ref = boxes.fpv = null;
@@ -538,25 +538,29 @@ function setupPreviewCanvas() {
 }
 function frameLabel(p) { $('#frameLabel').textContent = `frame ${p} · ${fmt(p / num('#capFps', 240), 3)} s`; manualStatus(); }
 
-/* ---- manual measuring: Space on the screen frame, Space on the goggles frame ---- */
-const M = { start: null, list: [] };
+/* ---- manual measuring: Space 3× — screen changes, goggles start, goggles fully changed ---- */
+const M = { marks: [], list: [] };
+const STEP = ['the computer screen starts to change', 'the goggles start to change (first pixel)', 'the whole goggles image has changed'];
 function markFrame() {
   if (!V) return;
   if (PB.on) stopPlay();
-  const p = P.want;
-  if (M.start == null) M.start = p;
-  else if (p === M.start) { $('#mStatus').textContent = 'That is the same frame. Step to the frame where the goggles change, then press Space.'; return; }
-  else { M.list.push({ a: Math.min(M.start, p), b: Math.max(M.start, p) }); M.start = null; }
+  const p = P.want, last = M.marks[M.marks.length - 1];
+  if (last != null && p < last) { $('#mStatus').innerHTML = `That frame is before the one you marked (#${last}). Step forward to the frame where ${STEP[M.marks.length]}.`; return; }
+  M.marks.push(p);
+  if (M.marks.length === 3) { const [a, f, w] = M.marks; M.list.push({ a, f, w }); M.marks = []; }
   renderManual();
 }
 function manualStatus() {
   const el = $('#mStatus'); if (!el || !V) return;
-  const fps = Math.max(1, num('#capFps', 240)), p = P.want;
-  if (M.start == null) {
-    el.innerHTML = M.list.length ? `Saved ${M.list.length}. Go to the next flash and press <kbd>Space</kbd> where the computer screen changes.` : 'Press <kbd>Space</kbd> on the frame where the computer screen starts to change.';
+  const fps = Math.max(1, num('#capFps', 240)), p = P.want, n = M.marks.length;
+  const ms = d => `${d} frame${Math.abs(d) === 1 ? '' : 's'} = ${fmt(d * 1000 / fps)} ms`;
+  if (!n) {
+    el.innerHTML = (M.list.length ? `Saved ${M.list.length}. Next flash: ` : '') + `<b>Step 1 of 3</b> · press <kbd>Space</kbd> where ${STEP[0]}.`;
   } else {
-    const d = p - M.start;
-    el.innerHTML = `Screen frame <b>#${M.start}</b> marked. Now at #${p}: <span class="live">${d} frame${Math.abs(d) === 1 ? '' : 's'} = ${fmt(Math.abs(d) * 1000 / fps)} ms</span>. Press <kbd>Space</kbd> on the frame where the goggles change.`;
+    const a = M.marks[0];
+    let done = `Screen <b>#${a}</b>`;
+    if (n === 2) done += ` · goggles start <b>#${M.marks[1]}</b> (${fmt((M.marks[1] - a) * 1000 / fps)} ms)`;
+    el.innerHTML = `<b>Step ${n + 1} of 3</b> · ${done} · now at #${p}: <span class="live">${ms(p - a)}</span>. Press <kbd>Space</kbd> where ${STEP[n]}.`;
   }
 }
 function renderManual() {
@@ -564,14 +568,13 @@ function renderManual() {
   const fps = Math.max(1, num('#capFps', 240));
   $('#mRes').hidden = !M.list.length;
   if (!M.list.length) return;
-  const ms = M.list.map(m => (m.b - m.a) * 1000 / fps);
-  const mean = ms.reduce((x, y) => x + y, 0) / ms.length;
-  const k = (l, v, sub) => `<div class="kpi"><div class="kpi-label">${l}</div><div class="kpi-val">${v}</div><div class="kpi-sub">${sub}</div></div>`;
-  $('#mKpis').innerHTML =
-    k('Average', `${fmt(mean)}<small>ms</small>`, `${ms.length} measurement${ms.length === 1 ? '' : 's'}`) +
-    k('Median', `${fmt(median(ms))}<small>ms</small>`, '') +
-    k('Range', `${fmt(Math.min(...ms))}–${fmt(Math.max(...ms))}<small>ms</small>`, `1 frame = ${fmt(1000 / fps, 2)} ms`);
-  $('#mTable tbody').innerHTML = M.list.map((m, i) => `<tr data-i="${i}"><td>${i + 1}</td><td class="mono">#${m.a}</td><td class="mono">#${m.b}</td><td>${m.b - m.a}</td><td><span class="ms">${fmt(ms[i])} ms</span></td><td><button data-del="${i}" title="Delete">✕</button></td></tr>`).reverse().join('');
+  const t = d => d * 1000 / fps;
+  const first = M.list.map(m => t(m.f - m.a)), whole = M.list.map(m => t(m.w - m.a)), fill = M.list.map(m => t(m.w - m.f));
+  const avg = arr => arr.reduce((x, y) => x + y, 0) / arr.length;
+  const k = (l, arr) => `<div class="kpi"><div class="kpi-label">${l}</div><div class="kpi-val">${fmt(avg(arr))}<small>ms</small></div><div class="kpi-sub">median ${fmt(median(arr))} · range ${fmt(Math.min(...arr))}–${fmt(Math.max(...arr))} ms</div></div>`;
+  $('#mKpis').innerHTML = k('First pixel change', first) + k('Whole image changed', whole) + k('Fill time', fill) +
+    `<div class="kpi"><div class="kpi-label">Measurements</div><div class="kpi-val">${M.list.length}</div><div class="kpi-sub">1 frame = ${fmt(1000 / fps, 2)} ms</div></div>`;
+  $('#mTable tbody').innerHTML = M.list.map((m, i) => `<tr data-i="${i}"><td>${i + 1}</td><td class="mono">#${m.a}</td><td class="mono">#${m.f}</td><td class="mono">#${m.w}</td><td><span class="ms">${fmt(first[i])} ms</span></td><td><span class="ms">${fmt(whole[i])} ms</span></td><td><button data-del="${i}" title="Delete">✕</button></td></tr>`).reverse().join('');
 }
 $('#markBtn').addEventListener('click', e => { e.currentTarget.blur(); markFrame(); });
 $('#mTable tbody').addEventListener('click', e => {

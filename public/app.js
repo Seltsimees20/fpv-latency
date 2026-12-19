@@ -250,6 +250,7 @@ const keyAfter = d => { d++; while (d < V.n && !V.key[d]) d++; return d; };
 // On a decoder error it restarts from another keyframe and keeps going; frames it still can't get are skipped.
 function forFrames(list, fn, onProgress) {
   if (!list.length) return Promise.resolve();
+  stopPlay();
   return locked(async () => {
     if (V.mode !== 'wc') {
       const sorted = [...list].sort((a, b) => a - b);
@@ -284,6 +285,98 @@ function forFrames(list, fn, onProgress) {
   });
 }
 
+/* ---- playback ---- */
+const PB = { on: false, raf: 0, dec: null, queue: [], t0: null, p0: 0, release: null };
+function setPlayBtn() { $('#playBtn').textContent = PB.on ? '❚❚ Pause' : '▶ Play'; }
+function showPlayFrame(src, p) {
+  const ctx = P.img.getContext('2d');
+  ctx.setTransform(P.scale, 0, 0, P.scale, 0, 0); drawDisplay(ctx, src);
+  P.have = P.want = p; $('#frameSlider').value = p; frameLabel(p); renderPreview();
+}
+function stopPlay() {
+  if (!PB.on) return;
+  PB.on = false; cancelAnimationFrame(PB.raf);
+  if (PB.dec) { try { PB.dec.close(); } catch { /* closed */ } PB.dec = null; }
+  PB.queue.forEach(q => q.f.close()); PB.queue = [];
+  if (V?.video) V.video.pause();
+  setPlayBtn();
+  const r = PB.release; PB.release = null; r?.();
+}
+function restartClock() { PB.t0 = null; PB.p0 = Math.max(0, P.have); }
+async function play() {
+  if (!V || PB.on) return;
+  const start = P.have >= 0 && P.have < V.n - 1 ? P.have : 0;
+  PB.on = true; setPlayBtn();
+  // hold the decoder lock while playing; anything else that needs frames stops playback first
+  await new Promise(acquired => { locked(() => new Promise(res => { PB.release = res; acquired(); })); });
+  if (!PB.on) { const r = PB.release; PB.release = null; r?.(); return; }
+  PB.p0 = start; PB.t0 = null;
+  const fps = Math.max(1, num('#capFps', 240));
+  if (V.mode !== 'wc') {
+    const v = V.video;
+    v.playbackRate = clamp(fps / V.fileFps / +$('#speed').value, 0.0625, 16);
+    v.currentTime = (start + 0.5) / V.fileFps;
+    const cb = (now, md) => {
+      if (!PB.on) return;
+      const p = clamp(Math.round(md.mediaTime * V.fileFps - 0.5), 0, V.n - 1);
+      showPlayFrame(v, p);
+      if (p >= V.n - 1) stopPlay(); else v.requestVideoFrameCallback(cb);
+    };
+    if (v.requestVideoFrameCallback) v.requestVideoFrameCallback(cb);
+    v.onended = () => stopPlay();
+    v.play().catch(() => stopPlay());
+    return;
+  }
+  let d = keyAtOrBefore(V.pres[start]), flushed = false;
+  const dec = PB.dec = new VideoDecoder({
+    output: f => {
+      const p = V.tsToPres.get(f.timestamp);
+      if (!PB.on || p == null || p < start) { f.close(); return; }
+      PB.queue.push({ p, f });
+    },
+    error: () => stopPlay(),
+  });
+  dec.configure(V.cfg);
+  const feed = () => {
+    while (PB.on && d < V.n && dec.decodeQueueSize < 6 && PB.queue.length < 10) {
+      const smp = V.samples[d];
+      dec.decode(new EncodedVideoChunk({ type: V.key[d] || d === 0 ? 'key' : 'delta', timestamp: V.ts[d], duration: Math.round(smp.duration * 1e6 / smp.timescale), data: smp.data }));
+      d++;
+    }
+    if (PB.on && d >= V.n && !flushed) { flushed = true; dec.flush().catch(() => {}); }
+  };
+  const tick = now => {
+    if (!PB.on) return;
+    try { feed(); } catch { stopPlay(); return; }
+    if (PB.t0 == null && PB.queue.length) { PB.t0 = now; PB.p0 = Math.max(PB.p0, PB.queue[0].p); }
+    if (PB.t0 != null) {
+      const target = PB.p0 + Math.floor((now - PB.t0) / 1000 * num('#capFps', 240) / +$('#speed').value);
+      let show = null;
+      while (PB.queue.length && PB.queue[0].p <= target) { if (show) show.f.close(); show = PB.queue.shift(); }
+      if (show) { showPlayFrame(show.f, show.p); show.f.close(); }
+      if (flushed && !PB.queue.length && dec.decodeQueueSize === 0 && P.have >= V.n - 1) { stopPlay(); return; }
+    }
+    PB.raf = requestAnimationFrame(tick);
+  };
+  PB.raf = requestAnimationFrame(tick);
+}
+$('#playBtn').addEventListener('click', () => { if (PB.on) stopPlay(); else play(); });
+$('#speed').addEventListener('change', () => {
+  if (!PB.on) return;
+  if (V.mode !== 'wc') V.video.playbackRate = clamp(num('#capFps', 240) / V.fileFps / +$('#speed').value, 0.0625, 16);
+  else restartClock();
+});
+document.addEventListener('keydown', e => {
+  if ($('#page-calc').hidden || !V || $('#selectCard').hidden) return;
+  if (e.target.closest('input, select, textarea, button')) return;
+  if (e.key === ' ') { e.preventDefault(); if (PB.on) stopPlay(); else play(); }
+  else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+    e.preventDefault();
+    const p = clamp(P.want + (e.key === 'ArrowLeft' ? -1 : 1) * (e.shiftKey ? 10 : 1), 0, V.n - 1);
+    $('#frameSlider').value = p; requestPreview(p);
+  }
+});
+
 const dispW = () => (V.rot % 180 ? V.rawH : V.rawW);
 const dispH = () => (V.rot % 180 ? V.rawW : V.rawH);
 // Draw a raw frame in display orientation, on top of the context's current transform.
@@ -304,13 +397,14 @@ let R = null;   // computed result
 let selEv = -1;
 const cal = { ref: { white: null, dark: null }, fpv: { white: null, dark: null } }; // {frame, mean}
 
-const SETTINGS = ['capFps', 'sLevel', 'sFirst', 'sFull', 'sContrast'];
+const SETTINGS = ['capFps', 'sColor', 'sLevel', 'sFirst', 'sFull', 'sContrast'];
 SETTINGS.forEach(id => {
   const el = $('#' + id); el.value = store.get(id, el.value);
   el.addEventListener('change', () => { store.set(id, el.value); if (A) { compute(); renderResults(); } });
 });
 
 function resetCalc() {
+  stopPlay();
   if (V?.video) { URL.revokeObjectURL(V.video.src); V.video.remove(); }
   V = null; A = null; R = null; selEv = -1;
   boxes.ref = boxes.fpv = null;
@@ -369,7 +463,7 @@ function calFrames() {
 function calGrid(kind, role) {
   const c = cal[kind][role]; if (!c || !A) return null;
   const r = A.rois[kind];
-  if (A.calGrids.has(c.frame)) return A.calGrids.get(c.frame)[kind];
+  if (A.calGrids.has(c.frame)) return A.calGrids.get(c.frame)[kind][colorKey()];
   if (c.frame >= A.a && c.frame <= A.b) return r.data.subarray((c.frame - A.a) * r.cells, (c.frame - A.a + 1) * r.cells);
   return undefined;
 }
@@ -436,9 +530,10 @@ function setupPreviewCanvas() {
   const cv = $('#preview'); cv.width = w; cv.height = h;
   P.have = -1;
 }
+function frameLabel(p) { $('#frameLabel').textContent = `frame ${p} · ${fmt(p / num('#capFps', 240), 3)} s`; }
 function requestPreview(p) {
   P.want = clamp(p | 0, 0, V.n - 1);
-  $('#frameLabel').textContent = `frame ${P.want} · ${fmt(P.want / num('#capFps', 240) * 1000, 0)} ms real time`;
+  frameLabel(P.want);
   if (!P.busy) pumpPreview();
 }
 async function pumpPreview() {
@@ -587,12 +682,12 @@ async function analyse() {
   const ctx = work.getContext('2d', { willReadFrequently: true });
   ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'medium';
   const rois = { ref: makeRoi(boxes.ref, bx, by, k), fpv: makeRoi(boxes.fpv, bx, by, k) };
-  for (const r of Object.values(rois)) r.data = new Uint8Array(N * r.cells);
+  for (const r of Object.values(rois)) { r.dataL = new Uint8Array(N * r.cells); r.dataW = new Uint8Array(N * r.cells); }
   const got = new Uint8Array(N);
   const list = []; for (let p = a; p <= b; p++) list.push(p);
   const cf = calFrames(), calGrids = new Map();
   for (const p of cf) if (p < a || p > b) list.push(p);
-  for (const r of Object.values(rois)) r.tmp = new Uint8Array(r.cells);
+  for (const r of Object.values(rois)) { r.tmpL = new Uint8Array(r.cells); r.tmpW = new Uint8Array(r.cells); r.sumsW = new Float32Array(r.cells); }
   const t0 = performance.now();
   try {
     await forFrames(list, (src, p) => {
@@ -602,13 +697,17 @@ async function analyse() {
       drawDisplay(ctx, src);
       for (const r of Object.values(rois)) {
         const px = ctx.getImageData(r.lx, r.ly, r.lw, r.lh).data;
-        const sums = r.sums; sums.fill(0);
+        const sums = r.sums, sumsW = r.sumsW; sums.fill(0); sumsW.fill(0);
         const idx = r.idx;
-        for (let j = 0, q = 0; j < idx.length; j++, q += 4) sums[idx[j]] += 0.2126 * px[q] + 0.7152 * px[q + 1] + 0.0722 * px[q + 2];
-        for (let c = 0; c < r.cells; c++) r.tmp[c] = Math.round(sums[c] / r.cnt[c]);
-        if (inRange) r.data.set(r.tmp, i * r.cells);
+        for (let j = 0, q = 0; j < idx.length; j++, q += 4) {
+          const R_ = px[q], G_ = px[q + 1], B_ = px[q + 2];
+          sums[idx[j]] += 0.2126 * R_ + 0.7152 * G_ + 0.0722 * B_;
+          sumsW[idx[j]] += R_ < G_ ? (R_ < B_ ? R_ : B_) : (G_ < B_ ? G_ : B_); // colours count as dark
+        }
+        for (let c = 0; c < r.cells; c++) { r.tmpL[c] = Math.round(sums[c] / r.cnt[c]); r.tmpW[c] = Math.round(sumsW[c] / r.cnt[c]); }
+        if (inRange) { r.dataL.set(r.tmpL, i * r.cells); r.dataW.set(r.tmpW, i * r.cells); }
       }
-      if (cf.has(p)) calGrids.set(p, { ref: rois.ref.tmp.slice(), fpv: rois.fpv.tmp.slice() });
+      if (cf.has(p)) calGrids.set(p, { ref: { L: rois.ref.tmpL.slice(), W: rois.ref.tmpW.slice() }, fpv: { L: rois.fpv.tmpL.slice(), W: rois.fpv.tmpW.slice() } });
       if (inRange) got[i] = 1;
     }, prog);
   } catch (e) {
@@ -620,9 +719,9 @@ async function analyse() {
   for (let i = 0; i < N; i++) if (!got[i]) {
     missing++;
     const src = i > 0 ? i - 1 : (got.indexOf(1));
-    for (const r of Object.values(rois)) r.data.copyWithin(i * r.cells, src * r.cells, src * r.cells + r.cells);
+    for (const r of Object.values(rois)) for (const d of [r.dataL, r.dataW]) d.copyWithin(i * r.cells, src * r.cells, src * r.cells + r.cells);
   }
-  for (const r of Object.values(rois)) { delete r.idx; delete r.sums; delete r.tmp; }
+  for (const r of Object.values(rois)) { delete r.idx; delete r.sums; delete r.sumsW; delete r.tmpL; delete r.tmpW; }
   A = { a, b, N, rois, missing, calGrids, boxes: { ref: { ...boxes.ref }, fpv: { ...boxes.fpv } }, secs: (performance.now() - t0) / 1000 };
   $('#progWrap').hidden = true; btn.disabled = false;
   selEv = -1;
@@ -708,7 +807,9 @@ function fracs(r, L, level, i0, i1) {
   return out;
 }
 
+const colorKey = () => ($('#sColor').value === 'luma' ? 'L' : 'W');
 function compute() {
+  for (const r of Object.values(A.rois)) r.data = colorKey() === 'L' ? r.dataL : r.dataW;
   const fps = Math.max(1, num('#capFps', 240));
   const level = clamp(num('#sLevel', 50), 5, 95) / 100;
   const first = clamp(num('#sFirst', 1), 0.01, 50) / 100;
@@ -760,17 +861,22 @@ function compute() {
       const Lf = localLevels(fr, e.d0, e.d1, t, e.end, minC, g.fpvwhite, g.fpvdark);
       e.Lf = Lf;
       e.rf = fracs(rr, Lr, level, e.d0, e.end);
+      // The reference start uses a low level (15%), so a fast FPV link can't "beat" a slowly rising monitor.
+      const rLow = fracs(rr, Lr, Math.min(level, 0.15), e.d0, e.end);
       e.ff = fracs(fr, Lf, level, e.d0, e.end);
-      let j = t; while (j - 1 > e.d1 && e.rf[j - 1 - e.d0] >= first) j--;
+      let j = t; while (j - 1 > e.d1 && rLow[j - 1 - e.d0] >= first) j--;
       e.refFirst = j;
       e.refFull = cross(e.rf, e.d0, e.refFirst, e.end, full, full - 0.05);
       if (!e.status) {
         if (!Lf.nValid) e.status = 'FPV screen did not change';
-        else if (e.ff[e.refFirst - 1 - e.d0] >= first && e.refFirst - 1 > e.d1) e.status = 'FPV changed before the reference';
         else {
-          e.fpvFirst = cross(e.ff, e.d0, e.refFirst, e.end, first, first, 2);
+          // search from right after the dark window, so an FPV change slightly before the reference is still found
+          e.fpvFirst = cross(e.ff, e.d0, e.d1 + 1, e.end, first, first, 2);
+          if (e.fpvFirst != null && e.fpvFirst < e.refFirst - 1) { e.status = 'FPV changed before the reference'; }
+          else if (e.fpvFirst != null && e.fpvFirst < e.refFirst) e.fpvFirst = e.refFirst; // same frame within ±1 (phone rolling shutter)
           if (e.fpvFirst != null) e.fpvFull = cross(e.ff, e.d0, e.fpvFirst, e.end, full, full - 0.05);
-          if (e.fpvFirst == null) e.status = e.end >= N - 1 ? 'video ends too soon' : 'no FPV change found';
+          if (e.status) { /* keep */ }
+          else if (e.fpvFirst == null) e.status = e.end >= N - 1 ? 'video ends too soon' : 'no FPV change found';
           else if (e.fpvFull == null) e.status = e.end >= N - 1 ? 'video ends too soon' : `FPV never reached ${Math.round(full * 100)}%`;
         }
       }
@@ -784,7 +890,7 @@ function compute() {
       if (e.fpvFirst != null && e.fpvFull != null && e.fpvFull >= e.fpvFirst && (e.edited || !e.status)) { e.ok = true; e.status = e.edited ? 'edited' : 'ok'; }
       else if (e.edited && e.fpvFirst != null && !e.status) e.status = 'whole image not set';
       const ms = f => (f - e.refFirst) * 1000 / fps;
-      e.firstMs = e.fpvFirst != null ? ms(e.fpvFirst) : null;
+      e.firstMs = e.fpvFirst != null && (e.ok || !e.status.startsWith('FPV changed')) ? ms(e.fpvFirst) : null;
       e.fullMs = e.ok ? ms(e.fpvFull) : null;
       e.fillMs = e.ok ? (e.fpvFull - e.fpvFirst) * 1000 / fps : null;
       events.push(e);

@@ -58,7 +58,7 @@ main { padding: 20px max(16px, calc(50% - 560px)) 8px; }
 .form label.check { flex-direction: row; align-items: center; gap: 8px; color: var(--ink); }
 .unit { color: #777; font-size: 12px; margin-left: 4px; }
 .lbl { min-height: 2.6em; display: flex; align-items: flex-end; flex-wrap: wrap; }
-input[type=number] { background: var(--page); color: var(--ink); border: 1px solid var(--axis); border-radius: 8px;
+select, input[type=number] { background: var(--page); color: var(--ink); border: 1px solid var(--axis); border-radius: 8px;
   padding: 8px 10px; font: 14px ui-monospace, monospace; width: 100%; }
 .inline { display: flex; gap: 6px; }
 .adv { margin: 8px 0; } .adv summary { cursor: pointer; color: var(--ink2); font-size: 13px; }
@@ -173,3 +173,9 @@ td .ms { font-weight: 600; } td .fr { color: var(--ink2); margin-left: 6px; }
 .tile.k-first .setbtns [data-set=first] { color: var(--fpv); border-color: var(--fpv); }
 .tile.k-full .setbtns [data-set=full] { color: var(--ink); border-color: var(--ink); }
 .navbtns { flex-wrap: wrap; }
+
+select { font: 14px system-ui, sans-serif; }
+
+#speed { width: auto; padding: 5px 8px; font-size: 13px; }
+#playBtn { min-width: 84px; }
+@media (max-width: 640px) { .scrub { flex-wrap: wrap; } .scrub input[type=range] { flex-basis: 100%; order: 5; } #frameLabel { min-width: 0; } }

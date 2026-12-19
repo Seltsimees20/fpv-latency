@@ -43,10 +43,6 @@ async function startFlash() {
   F.on = true; F.count = 0; F.white = false;
   const cnt = $('#flashCount'); cnt.hidden = !$('#fCounter').checked; cnt.textContent = '';
   const hint = $('#flashHint'); hint.style.opacity = 1; setTimeout(() => { hint.style.opacity = 0; }, 1200);
-  try {
-    if (st.requestFullscreen) await st.requestFullscreen({ navigationUI: 'hide' });
-    else if (st.webkitRequestFullscreen) st.webkitRequestFullscreen();
-  } catch { /* fullscreen not allowed: the fixed overlay still covers the window */ }
   try { F.wake = await navigator.wakeLock?.request('screen'); } catch { F.wake = null; }
   F.next = performance.now() + 2500; // black pre-roll
   const loop = now => {
@@ -65,8 +61,6 @@ function stopFlash() {
   if (!F.on) return;
   F.on = false; cancelAnimationFrame(F.raf);
   $('#flashStage').hidden = true;
-  const fsEl = document.fullscreenElement || document.webkitFullscreenElement;
-  if (fsEl) (document.exitFullscreen || document.webkitExitFullscreen).call(document)?.catch?.(() => {});
   try { F.wake?.release?.(); } catch { /* ignore */ }
   F.wake = null;
   $('#flashSummary').textContent = `Last run: ${F.count} flash${F.count === 1 ? '' : 'es'}.` + (F.count < 15 ? ' Aim for at least 20 for a steady average.' : '');
@@ -74,7 +68,6 @@ function stopFlash() {
 $('#startFlash').addEventListener('click', startFlash);
 $('#flashStage').addEventListener('pointerdown', stopFlash);
 document.addEventListener('keydown', e => { if (F.on && (e.key === 'Escape' || e.key === ' ' || e.key === 'Enter')) { e.preventDefault(); stopFlash(); } });
-document.addEventListener('fullscreenchange', () => { if (F.on && !document.fullscreenElement) stopFlash(); });
 
 /* ============================ Video source ============================ */
 // V holds the loaded video. Frames are addressed by presentation index p (0..n-1).

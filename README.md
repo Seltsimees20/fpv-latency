@@ -2,7 +2,7 @@
 
 A static website that measures FPV glass-to-glass video latency with a phone's 240 fps slow-motion camera.
 
-* **1 · Test**: flashes the screen white (fullscreen, random gaps). Point the FPV camera at it and film both the screen and the goggles/monitor at 240 fps.
+* **1 · Test**: flashes the browser window white (no fullscreen, random gaps). Point the FPV camera at it and film both the screen and the goggles/monitor at 240 fps.
 * **2 · Calculator**: upload the video, drag one box over the computer screen (reference) and one over the goggles/monitor screen. The page decodes every frame and reports:
   * **First pixel change**: reference starts → first part of the FPV screen turns white
   * **Whole image changed**: reference starts → ~95 % of the FPV screen is white
@@ -10,21 +10,20 @@ A static website that measures FPV glass-to-glass video latency with a phone's 2
 
 Everything runs in the browser. The video is never uploaded. It uses WebCodecs + [mp4box.js](https://github.com/gpac/mp4box.js) (BSD-3, vendored in `public/vendor/`) for frame-exact decoding, and falls back to frame-by-frame seeking where WebCodecs can't decode the file.
 
-## Deploy (GitHub + Cloudflare)
+## Deploy (GitHub + Cloudflare Pages, with API token)
 
-1. Create a new GitHub repository (e.g. `fpv-latency`) and push this folder to it:
-   ```bash
-   git init && git add . && git commit -m "FPV latency meter"
-   git branch -M main
-   git remote add origin https://github.com/<you>/fpv-latency.git
-   git push -u origin main
-   ```
-2. In the Cloudflare dashboard go to **Workers & Pages → Create → Import a repository**, pick the repo and deploy.
-   The included `wrangler.jsonc` tells Cloudflare to serve the `public/` folder. There is no build step.
-   *Using Cloudflare Pages instead?* Build command: *(empty)*, build output directory: `public`.
-3. Every `git push` to `main` redeploys automatically. Add a custom domain under the project's **Settings → Domains & Routes**.
+The workflow in `.github/workflows/deploy.yml` deploys `public/` to Cloudflare Pages on every push to `main`.
+The site will be at **https://fpv-latency.pages.dev** (change `PROJECT` in the workflow for another name).
 
-Local preview: `npx wrangler dev`, or any static server, e.g. `python3 -m http.server -d public`.
+1. Push this folder to a GitHub repository.
+2. In Cloudflare: **My Profile → API Tokens → Create Token → Custom token**, permission **Account → Cloudflare Pages → Edit**. Copy the token.
+3. Copy your **Account ID** (Workers & Pages overview, right side).
+4. In GitHub: repo **Settings → Secrets and variables → Actions → New repository secret**:
+   * `CLOUDFLARE_API_TOKEN`: the token
+   * `CLOUDFLARE_ACCOUNT_ID`: the account ID
+5. Go to **Actions → Deploy to Cloudflare Pages → Run workflow** (or just push a change).
+
+Local preview: `python3 -m http.server -d public`, or `npx wrangler pages dev public`.
 
 ## Tips for good measurements
 

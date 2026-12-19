@@ -29,6 +29,7 @@ kbd { font: 12px ui-monospace, monospace; padding: 1px 5px; border: 1px solid va
 .l-ref { background: var(--ref); } .l-fpv { background: var(--fpv); }
 h1 { margin: 0; font-size: 19px; letter-spacing: .2px; }
 .sub { margin: 0; color: var(--ink2); font-size: 13px; }
+.install { margin-left: auto; }
 .tabs { display: flex; gap: 4px; background: var(--surface); padding: 4px; border-radius: 10px; border: 1px solid var(--border); }
 .tab { padding: 8px 16px; border-radius: 7px; color: var(--ink2); text-decoration: none; font-weight: 600; }
 .tab.active { background: #333; color: var(--ink); }

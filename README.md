@@ -10,6 +10,11 @@ A static website that measures FPV glass-to-glass video latency with a phone's 2
 
 Everything runs in the browser. The video is never uploaded. It uses WebCodecs + [mp4box.js](https://github.com/gpac/mp4box.js) (BSD-3, vendored in `public/vendor/`) for frame-exact decoding, and falls back to frame-by-frame seeking where WebCodecs can't decode the file.
 
+## Install as an app
+
+In Chrome or Edge, an **⤓ Install app** button appears in the header (or use the install icon in the address bar).
+The installed app opens in its own window and works offline. Updates arrive on their own the next time it opens online.
+
 ## Deploy (GitHub + Cloudflare Pages, with API token)
 
 The workflow in `.github/workflows/deploy.yml` deploys `public/` to Cloudflare Pages on every push to `main`.

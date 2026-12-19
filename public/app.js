@@ -1369,5 +1369,19 @@ window.addEventListener('resize', () => { clearTimeout(rT); rT = setTimeout(redr
 // debug hook (handy from the browser console)
 window.__fpv = { get V() { return V; }, get R() { return R; }, get A() { return A; }, boxes, cal, loadFile, analyse, requestPreview };
 
+/* ---- installable app (Chrome / Edge "Install"), works offline ---- */
+let installEvt = null;
+window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); installEvt = e; $('#installBtn').hidden = false; });
+window.addEventListener('appinstalled', () => { installEvt = null; $('#installBtn').hidden = true; });
+$('#installBtn').addEventListener('click', async () => {
+  if (!installEvt) return;
+  installEvt.prompt();
+  try { await installEvt.userChoice; } catch { /* dismissed */ }
+  installEvt = null; $('#installBtn').hidden = true;
+});
+if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
+  window.addEventListener('load', () => { navigator.serviceWorker.register('sw.js').catch(() => { /* not allowed here */ }); });
+}
+
 route();
 })();

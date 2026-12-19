@@ -807,6 +807,35 @@ function fracs(r, L, level, i0, i1) {
   return out;
 }
 
+let R_ambient = null;
+// Mean 0..1 brightness of the changing cells of a box, per frame i0..i1.
+function meanNorm(r, L, i0, i1) {
+  const { cells, data } = r, out = new Float32Array(i1 - i0 + 1);
+  if (!L.nValid) return out;
+  for (let i = i0; i <= i1; i++) {
+    let sum = 0; const off = i * cells;
+    for (let c = 0; c < cells; c++) if (L.valid[c]) sum += clamp((data[off + c] - L.lo[c]) / Math.max(1, L.hi[c] - L.lo[c]), 0, 1);
+    out[i - i0] = sum / L.nValid;
+  }
+  return out;
+}
+// Is FPV cell c "changed" in frame i of flash e, after removing the reflection part?
+function cellOn(e, c, i, level) {
+  const L = e.Lf, x = A.rois.fpv.data[i * A.rois.fpv.cells + c];
+  const v = (x - L.lo[c]) / Math.max(1, L.hi[c] - L.lo[c]);
+  if (!e.model) return v >= level;
+  return v - e.model.a[c] * e.refMean[i - e.d0] >= level * e.model.b[c];
+}
+function fracsModel(r, L, e, level) {
+  const out = new Float32Array(e.end - e.d0 + 1);
+  if (!L.nValid) return out;
+  for (let i = e.d0; i <= e.end; i++) {
+    let n = 0;
+    for (let c = 0; c < r.cells; c++) if (L.valid[c] && cellOn(e, c, i, level)) n++;
+    out[i - e.d0] = n / L.nValid;
+  }
+  return out;
+}
 const colorKey = () => ($('#sColor').value === 'luma' ? 'L' : 'W');
 function compute() {
   for (const r of Object.values(A.rois)) r.data = colorKey() === 'L' ? r.dataL : r.dataW;
@@ -850,36 +879,92 @@ function compute() {
       return null;
     };
     // 2) measure each flash with its own dark / white levels
+    const measureFpv = (e, valid) => {
+      const Lf = { ...e.Lf0, valid, nValid: valid.reduce((s, v) => s + v, 0) };
+      e.Lf = Lf; e.fpvFirst = e.fpvFull = null; e.status = e.preStatus;
+      e.ff = e.model ? fracsModel(fr, Lf, e, level) : fracs(fr, Lf, level, e.d0, e.end);
+      if (e.status) return;
+      if (!Lf.nValid) { e.status = 'FPV screen did not change'; return; }
+      // search from right after the dark window, so an FPV change before the reference is noticed
+      e.fpvFirst = cross(e.ff, e.d0, e.d1 + 1, e.end, first, first, 2);
+      if (e.fpvFirst != null && e.fpvFirst < e.refFirst) { e.status = 'FPV changed before the reference'; return; }
+      if (e.fpvFirst != null) e.fpvFull = cross(e.ff, e.d0, e.fpvFirst, e.end, full, full - 0.05);
+      if (e.fpvFirst == null) e.status = e.end >= N - 1 ? 'video ends too soon' : 'no FPV change found';
+      else if (e.fpvFull == null) e.status = e.end >= N - 1 ? 'video ends too soon' : `FPV never reached ${Math.round(full * 100)}%`;
+    };
     trig.forEach((t, n) => {
       const e = { n: n + 1, t, key: A.a + t, ok: false, status: '', edited: false, excluded: false };
       const prev = n ? trig[n - 1] : -1, next = n + 1 < trig.length ? trig[n + 1] : N + back;
       e.d0 = Math.max(0, prev + 1, t - back - darkLen); e.d1 = t - back;
       e.end = Math.min(N - 1, next - back - 1, t + Math.round(fps * 0.5));
-      e.refFirst = t; e.refFull = e.fpvFirst = e.fpvFull = null;
+      e.refFirst = t; e.refFull = null;
       if (e.d1 < e.d0) { e.d0 = e.d1 = Math.max(0, t - 1); e.status = 'too close to the start'; }
-      const Lr = localLevels(rr, e.d0, e.d1, t, Math.min(e.end, t + Math.round(fps * 0.15)), minC, g.refwhite, g.refdark);
-      const Lf = localLevels(fr, e.d0, e.d1, t, e.end, minC, g.fpvwhite, g.fpvdark);
-      e.Lf = Lf;
+      e.preStatus = e.status;
+      const Lr = e.Lr = localLevels(rr, e.d0, e.d1, t, Math.min(e.end, t + Math.round(fps * 0.15)), minC, g.refwhite, g.refdark);
+      e.Lf0 = localLevels(fr, e.d0, e.d1, t, e.end, minC, g.fpvwhite, g.fpvdark);
       e.rf = fracs(rr, Lr, level, e.d0, e.end);
       // The reference start uses a low level (15%), so a fast FPV link can't "beat" a slowly rising monitor.
       const rLow = fracs(rr, Lr, Math.min(level, 0.15), e.d0, e.end);
-      e.ff = fracs(fr, Lf, level, e.d0, e.end);
       let j = t; while (j - 1 > e.d1 && rLow[j - 1 - e.d0] >= first) j--;
       e.refFirst = j;
       e.refFull = cross(e.rf, e.d0, e.refFirst, e.end, full, full - 0.05);
-      if (!e.status) {
-        if (!Lf.nValid) e.status = 'FPV screen did not change';
-        else {
-          // search from right after the dark window, so an FPV change slightly before the reference is still found
-          e.fpvFirst = cross(e.ff, e.d0, e.d1 + 1, e.end, first, first, 2);
-          if (e.fpvFirst != null && e.fpvFirst < e.refFirst - 1) { e.status = 'FPV changed before the reference'; }
-          else if (e.fpvFirst != null && e.fpvFirst < e.refFirst) e.fpvFirst = e.refFirst; // same frame within ±1 (phone rolling shutter)
-          if (e.fpvFirst != null) e.fpvFull = cross(e.ff, e.d0, e.fpvFirst, e.end, full, full - 0.05);
-          if (e.status) { /* keep */ }
-          else if (e.fpvFirst == null) e.status = e.end >= N - 1 ? 'video ends too soon' : 'no FPV change found';
-          else if (e.fpvFull == null) e.status = e.end >= N - 1 ? 'video ends too soon' : `FPV never reached ${Math.round(full * 100)}%`;
+      measureFpv(e, e.Lf0.valid);
+      events.push(e);
+    });
+
+    // 3) Reflections. Light from the monitor bouncing off the goggles brightens the FPV box at the
+    //    same instant as the computer screen. Model every FPV cell as
+    //        brightness = a · reference(t)  +  b · reference(t − L)
+    //    (a = reflection, b = the video arriving L frames later), fitted over all flashes.
+    //    The reflection part is then subtracted before the video's first change is looked for.
+    const fc = fr.cells, fdat = fr.data, kb = 3;
+    const good = events.filter(e => !e.preStatus);
+    for (const e of events) e.refMean = meanNorm(rr, e.Lr, e.d0, e.end);
+    let model = null;
+    const Kmax = Math.min(Math.round(fps * 0.3), ...good.map(e => e.end - e.refFirst));
+    if (good.length >= 2 && Kmax >= 8) {
+      const K = Kmax + kb + 1, Ref = new Float64Array(K), Rc = new Float64Array(fc * K), cnt = new Uint16Array(fc);
+      for (const e of good) {
+        for (let k = 0; k < K; k++) Ref[k] += e.refMean[e.refFirst - kb + k - e.d0] / good.length;
+        for (let c = 0; c < fc; c++) {
+          if (!e.Lf0.valid[c]) continue;
+          cnt[c]++;
+          const lo = e.Lf0.lo[c], rg = Math.max(1, e.Lf0.hi[c] - lo);
+          for (let k = 0; k < K; k++) Rc[c * K + k] += (fdat[(e.refFirst - kb + k) * fc + c] - lo) / rg;
         }
       }
+      const A_ = new Float32Array(fc), B_ = new Float32Array(fc), Ld = new Int16Array(fc).fill(-1);
+      const uu = Ref.reduce((s, v) => s + v * v, 0);
+      for (let c = 0; c < fc; c++) {
+        if (cnt[c] < Math.max(2, good.length * 0.5)) continue;
+        let uR = 0, RR = 0;
+        for (let k = 0; k < K; k++) { const r = Rc[c * K + k] / cnt[c]; Rc[c * K + k] = r; uR += Ref[k] * r; RR += r * r; }
+        let best = { res: RR - (uR * uR) / uu, a: Math.max(0, uR / uu), b: 0, L: 0 };
+        for (let L = 1; L < K - 2; L++) {
+          let ww = 0, uw = 0, wR = 0;
+          for (let k = L; k < K; k++) { const w = Ref[k - L], r = Rc[c * K + k]; ww += w * w; uw += Ref[k] * w; wR += w * r; }
+          const det = uu * ww - uw * uw;
+          if (ww <= 0 || det <= 1e-9 * uu * ww) continue;
+          let a_ = (uR * ww - wR * uw) / det, b_ = (wR * uu - uR * uw) / det;
+          if (a_ < 0) { a_ = 0; b_ = wR / ww; }
+          if (b_ < 0) { b_ = 0; a_ = uR / uu; }
+          const res = RR - 2 * a_ * uR - 2 * b_ * wR + a_ * a_ * uu + 2 * a_ * b_ * uw + b_ * b_ * ww;
+          if (res < best.res - 1e-9) best = { res, a: a_, b: b_, L };
+        }
+        A_[c] = best.a; B_[c] = best.b; Ld[c] = best.L;
+      }
+      model = { a: A_, b: B_, L: Ld };
+      let nRefl = 0, nCells = 0;
+      for (let c = 0; c < fc; c++) if (Ld[c] >= 0) { nCells++; if (A_[c] > 0.3) nRefl++; }
+      R_ambient = { share: nCells ? nRefl / nCells : 0 };
+      const mask = Uint8Array.from({ length: fc }, (_, c) => (Ld[c] >= 0 && B_[c] >= 0.25 ? 1 : 0));
+      if (mask.some(Boolean)) {
+        for (const e of events) { e.model = model; measureFpv(e, e.Lf0.valid.map((v, c) => (v && mask[c] ? 1 : 0))); }
+        if (R_ambient.share >= 0.1) msg.push(`Light from the computer screen reflecting off the goggles was found in ${Math.round(R_ambient.share * 100)}% of the FPV box. It was subtracted, so only the video counts.`);
+      } else msg.push('The FPV box only shows reflections of the computer screen, no delayed video. Check that the box is on the goggles / monitor picture.');
+    }
+    // 4) your manual fixes, then the times
+    for (const e of events) {
       e.autoFirst = e.fpvFirst; e.autoFull = e.fpvFull;
       const ed = edits.get(e.key);
       if (ed) {
@@ -893,8 +978,7 @@ function compute() {
       e.firstMs = e.fpvFirst != null && (e.ok || !e.status.startsWith('FPV changed')) ? ms(e.fpvFirst) : null;
       e.fullMs = e.ok ? ms(e.fpvFull) : null;
       e.fillMs = e.ok ? (e.fpvFull - e.fpvFirst) * 1000 / fps : null;
-      events.push(e);
-    });
+    }
   }
   const stat = arr => {
     if (!arr.length) return null;
@@ -1157,8 +1241,7 @@ function drawScanMap(e) {
   if (e.fpvFirst != null) {
     for (let c = 0; c < r.cells; c++) {
       if (!e.Lf.valid[c]) continue;
-      const thr = e.Lf.lo[c] + R.level * (e.Lf.hi[c] - e.Lf.lo[c]);
-      for (let j = e.refFirst; j <= e.end; j++) if (r.data[j * r.cells + c] >= thr) {
+      for (let j = e.refFirst; j <= e.end; j++) if (cellOn(e, c, j, R.level)) {
         t[c] = (j - e.refFirst) * 1000 / R.fps; tmin = Math.min(tmin, t[c]); tmax = Math.max(tmax, t[c]); break;
       }
     }

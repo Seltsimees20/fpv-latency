@@ -141,7 +141,29 @@ function buildWebCodecs(p, cfg) {
     rawW: p.track.video.width, rawH: p.track.video.height,
     rot: rotFromMatrix(p.track.matrix), codec: p.track.codec,
     fileFps: fpsFromSamples(s),
+    key: keyFlags(p, cfg),
   };
+}
+
+// Real keyframes from the NAL unit types (some files mark every frame, or the wrong frames, as sync).
+function keyFlags(p, cfg) {
+  const s = p.samples, codec = p.track.codec;
+  const sync = s.map(x => !!x.is_sync);
+  const avc = /^avc/.test(codec), hevc = /^(hev|hvc)/.test(codec), d = cfg.description;
+  if (!(avc || hevc) || !d || d.length < 23) return sync;
+  const L = ((avc ? d[4] : d[21]) & 3) + 1;
+  const key = s.map(x => {
+    const b = x.data;
+    for (let o = 0; o + L < b.length;) {
+      let n = 0; for (let i = 0; i < L; i++) n = n * 256 + b[o + i];
+      const h = b[o + L];
+      if (avc ? (h & 31) === 5 : (((h >> 1) & 63) >= 16 && ((h >> 1) & 63) <= 21)) return true;
+      if (n <= 0) break;
+      o += L + n;
+    }
+    return false;
+  });
+  return key.some(Boolean) ? key : sync;
 }
 
 async function buildElement(file, parsed) {
@@ -195,7 +217,7 @@ async function decodeRange(d0, d1, cb, onProgress) {
   for (let d = d0; d <= d1 && !err; d++) {
     const s = V.samples[d];
     dec.decode(new EncodedVideoChunk({
-      type: s.is_sync ? 'key' : 'delta', timestamp: V.ts[d],
+      type: d === d0 || V.key[d] ? 'key' : 'delta', timestamp: V.ts[d],
       duration: Math.round(s.duration * 1e6 / s.timescale), data: s.data,
     }));
     while (dec.decodeQueueSize > 8 && !err) await waitDequeue(dec);
@@ -218,23 +240,48 @@ async function seekElement(p) {
   if (v.requestVideoFrameCallback) await Promise.race([new Promise(r => v.requestVideoFrameCallback(() => r())), sleep(80)]);
 }
 
+// Only one decode job at a time: hardware decoders fail when too many run at once.
+let decLock = Promise.resolve();
+function locked(fn) { const run = decLock.then(fn, fn); decLock = run.catch(() => {}); return run; }
+const keyAtOrBefore = d => { while (d > 0 && !V.key[d]) d--; return Math.max(0, d); };
+const keyAfter = d => { d++; while (d < V.n && !V.key[d]) d++; return d; };
+
 // Call fn(source, p) for each presentation index in `list`. The source is only valid during the call.
-async function forFrames(list, fn, onProgress) {
-  if (!list.length) return;
-  if (V.mode === 'wc') {
-    const want = new Set(list);
-    let dmin = Infinity, dmax = -1;
-    for (const p of list) { const d = V.pres[p]; if (d < dmin) dmin = d; if (d > dmax) dmax = d; }
-    let k = dmin; while (k > 0 && !V.samples[k].is_sync) k--;
-    await decodeRange(k, dmax, (f, p) => { if (want.has(p)) fn(f, p); }, onProgress);
-  } else {
-    const sorted = [...list].sort((a, b) => a - b);
-    for (let i = 0; i < sorted.length; i++) {
-      await seekElement(sorted[i]);
-      fn(V.video, sorted[i]);
-      if (onProgress && (i & 7) === 0) onProgress(i / sorted.length);
+// On a decoder error it restarts from another keyframe and keeps going; frames it still can't get are skipped.
+function forFrames(list, fn, onProgress) {
+  if (!list.length) return Promise.resolve();
+  return locked(async () => {
+    if (V.mode !== 'wc') {
+      const sorted = [...list].sort((a, b) => a - b);
+      for (let i = 0; i < sorted.length; i++) {
+        await seekElement(sorted[i]);
+        fn(V.video, sorted[i]);
+        if (onProgress && (i & 7) === 0) onProgress(i / sorted.length);
+      }
+      return;
     }
-  }
+    const want = new Set(list), got = new Set(), skipped = new Set();
+    let dmax = -1; for (const p of list) dmax = Math.max(dmax, V.pres[p]);
+    const firstMissing = () => { let m = Infinity; for (const p of want) if (!got.has(p) && !skipped.has(p)) m = Math.min(m, V.pres[p]); return m; };
+    const tried = new Set();
+    let start = keyAtOrBefore(firstMissing()), lastErr = null;
+    for (let attempt = 0; attempt < 8 && start <= dmax; attempt++) {
+      tried.add(start);
+      try {
+        await decodeRange(start, dmax, (f, p) => { if (want.has(p) && !got.has(p)) { got.add(p); fn(f, p); } }, onProgress);
+        lastErr = null;
+      } catch (e) { lastErr = e; }
+      const fm = firstMissing();
+      if (fm === Infinity) break;
+      // Next try: the keyframe before the first missing frame, else one keyframe earlier, else skip ahead.
+      let next = keyAtOrBefore(fm);
+      if (tried.has(next)) next = keyAtOrBefore(Math.max(0, Math.min(...tried) - 1));
+      if (tried.has(next)) { next = keyAfter(fm); want.forEach(p => { if (!got.has(p) && V.pres[p] < next) skipped.add(p); }); }
+      if (attempt >= 3 && /^avc/.test(V.codec) && !V.cfg.hardwareAcceleration) V.cfg = { ...V.cfg, hardwareAcceleration: 'prefer-software' };
+      start = next;
+    }
+    if (!got.size) throw lastErr || new Error('no frame could be decoded');
+  });
 }
 
 const dispW = () => (V.rot % 180 ? V.rawH : V.rawW);
@@ -255,6 +302,7 @@ const boxes = { ref: null, fpv: null };
 let A = null;   // analysis data (per-frame grids)
 let R = null;   // computed result
 let selEv = -1;
+const cal = { ref: { white: null, dark: null }, fpv: { white: null, dark: null } }; // {frame, mean}
 
 const SETTINGS = ['capFps', 'sLevel', 'sFirst', 'sFull', 'sContrast'];
 SETTINGS.forEach(id => {
@@ -269,7 +317,61 @@ function resetCalc() {
   P.have = -1; P.want = 0;
   $('#selectCard').hidden = true; $('#settingsCard').hidden = true; $('#results').hidden = true;
   $('#analyseMsg').textContent = '';
+  for (const k of ['ref', 'fpv']) cal[k].white = cal[k].dark = null;
+  renderCal();
   setMode('ref');
+}
+
+/* ---- manual white / dark levels ---- */
+function boxMean(b) {
+  const x = Math.max(0, Math.floor(b.x * P.scale)), y = Math.max(0, Math.floor(b.y * P.scale));
+  const w = Math.max(1, Math.round(b.w * P.scale)), h = Math.max(1, Math.round(b.h * P.scale));
+  const d = P.img.getContext('2d').getImageData(x, y, w, h).data;
+  let sum = 0; for (let q = 0; q < d.length; q += 4) sum += 0.2126 * d[q] + 0.7152 * d[q + 1] + 0.0722 * d[q + 2];
+  return sum / (d.length / 4);
+}
+function renderCal() {
+  const names = { ref: 'reference', fpv: 'FPV' };
+  let warn = '';
+  for (const kind of ['ref', 'fpv']) {
+    for (const role of ['white', 'dark']) {
+      const el = document.querySelector(`.calrow[data-kind="${kind}"] [data-v="${role}"]`);
+      const c = cal[kind][role];
+      el.classList.toggle('set', !!c);
+      el.innerHTML = c ? `frame ${c.frame} · level ${Math.round(c.mean)}<button title="Clear" data-clear="${kind}.${role}">✕</button>` : 'auto';
+    }
+    const { white, dark } = cal[kind];
+    if (white && dark && white.mean - dark.mean < 15) warn = `The ${names[kind]} white and dark frames look almost the same. Check that you marked the right frames.`;
+  }
+  $('#calMsg').textContent = warn;
+}
+document.querySelectorAll('.calrow button[data-role]').forEach(btn => btn.addEventListener('click', () => {
+  const kind = btn.closest('.calrow').dataset.kind, role = btn.dataset.role;
+  if (!V) return;
+  if (!boxes[kind]) { $('#calMsg').textContent = `Draw the ${kind === 'ref' ? 'reference' : 'FPV'} box first.`; return; }
+  if (P.have !== P.want) { $('#calMsg').textContent = 'Wait until the frame has loaded.'; return; }
+  cal[kind][role] = { frame: P.have, mean: boxMean(boxes[kind]) };
+  renderCal();
+  if (A) { compute(); renderResults(); }
+}));
+$('#calib').addEventListener('click', e => {
+  const b = e.target.closest('[data-clear]'); if (!b) return;
+  const [kind, role] = b.dataset.clear.split('.');
+  cal[kind][role] = null; renderCal();
+  if (A) { compute(); renderResults(); }
+});
+function calFrames() {
+  const f = new Set();
+  for (const k of ['ref', 'fpv']) for (const r of ['white', 'dark']) if (cal[k][r]) f.add(cal[k][r].frame);
+  return f;
+}
+// Grid of one box at a marked frame, from the analysed data (null if that frame wasn't read).
+function calGrid(kind, role) {
+  const c = cal[kind][role]; if (!c || !A) return null;
+  const r = A.rois[kind];
+  if (A.calGrids.has(c.frame)) return A.calGrids.get(c.frame)[kind];
+  if (c.frame >= A.a && c.frame <= A.b) return r.data.subarray((c.frame - A.a) * r.cells, (c.frame - A.a + 1) * r.cells);
+  return undefined;
 }
 
 async function loadFile(file) {
@@ -488,10 +590,14 @@ async function analyse() {
   for (const r of Object.values(rois)) r.data = new Uint8Array(N * r.cells);
   const got = new Uint8Array(N);
   const list = []; for (let p = a; p <= b; p++) list.push(p);
+  const cf = calFrames(), calGrids = new Map();
+  for (const p of cf) if (p < a || p > b) list.push(p);
+  for (const r of Object.values(rois)) r.tmp = new Uint8Array(r.cells);
   const t0 = performance.now();
   try {
     await forFrames(list, (src, p) => {
-      const i = p - a; if (i < 0 || i >= N) return;
+      const i = p - a, inRange = i >= 0 && i < N;
+      if (!inRange && !cf.has(p)) return;
       ctx.setTransform(k, 0, 0, k, -bx * k, -by * k);
       drawDisplay(ctx, src);
       for (const r of Object.values(rois)) {
@@ -499,10 +605,11 @@ async function analyse() {
         const sums = r.sums; sums.fill(0);
         const idx = r.idx;
         for (let j = 0, q = 0; j < idx.length; j++, q += 4) sums[idx[j]] += 0.2126 * px[q] + 0.7152 * px[q + 1] + 0.0722 * px[q + 2];
-        const off = i * r.cells;
-        for (let c = 0; c < r.cells; c++) r.data[off + c] = Math.round(sums[c] / r.cnt[c]);
+        for (let c = 0; c < r.cells; c++) r.tmp[c] = Math.round(sums[c] / r.cnt[c]);
+        if (inRange) r.data.set(r.tmp, i * r.cells);
       }
-      got[i] = 1;
+      if (cf.has(p)) calGrids.set(p, { ref: rois.ref.tmp.slice(), fpv: rois.fpv.tmp.slice() });
+      if (inRange) got[i] = 1;
     }, prog);
   } catch (e) {
     $('#analyseMsg').textContent = 'Decoding failed: ' + e.message;
@@ -515,8 +622,8 @@ async function analyse() {
     const src = i > 0 ? i - 1 : (got.indexOf(1));
     for (const r of Object.values(rois)) r.data.copyWithin(i * r.cells, src * r.cells, src * r.cells + r.cells);
   }
-  for (const r of Object.values(rois)) { delete r.idx; delete r.sums; }
-  A = { a, b, N, rois, missing, boxes: { ref: { ...boxes.ref }, fpv: { ...boxes.fpv } }, secs: (performance.now() - t0) / 1000 };
+  for (const r of Object.values(rois)) { delete r.idx; delete r.sums; delete r.tmp; }
+  A = { a, b, N, rois, missing, calGrids, boxes: { ref: { ...boxes.ref }, fpv: { ...boxes.fpv } }, secs: (performance.now() - t0) / 1000 };
   $('#progWrap').hidden = true; btn.disabled = false;
   selEv = -1;
   compute();
@@ -528,7 +635,7 @@ async function analyse() {
 $('#analyseBtn').addEventListener('click', analyse);
 
 /* ---- detection ---- */
-function normRoi(r, level, minContrast) {
+function normRoi(r, level, minContrast, wGrid, dGrid) {
   const { cells, data } = r, N = data.length / cells;
   const thr = new Float32Array(cells), lo = new Float32Array(cells), hi = new Float32Array(cells), valid = new Uint8Array(cells);
   const hist = new Uint32Array(256);
@@ -536,9 +643,11 @@ function normRoi(r, level, minContrast) {
   let nValid = 0;
   for (let c = 0; c < cells; c++) {
     hist.fill(0);
-    for (let i = 0; i < N; i++) hist[data[i * cells + c]]++;
     let acc = 0, l = -1, h = -1;
+    if (!wGrid || !dGrid) for (let i = 0; i < N; i++) hist[data[i * cells + c]]++;
     for (let v = 0; v < 256; v++) { acc += hist[v]; if (l < 0 && acc > pLo) l = v; if (h < 0 && acc > pHi) { h = v; break; } }
+    if (dGrid) l = dGrid[c];
+    if (wGrid) h = wGrid[c];
     lo[c] = l; hi[c] = h; thr[c] = l + level * (h - l);
     if (h - l >= minContrast) { valid[c] = 1; nValid++; }
   }
@@ -557,10 +666,17 @@ function compute() {
   const first = clamp(num('#sFirst', 1), 0.01, 50) / 100;
   const full = clamp(num('#sFull', 95), 10, 100) / 100;
   const minC = clamp(num('#sContrast', 12), 1, 255);
-  const ref = normRoi(A.rois.ref, level, minC), fpv = normRoi(A.rois.fpv, level, minC);
+  const msg = [], used = [];
+  const g = {};
+  for (const kind of ['ref', 'fpv']) for (const role of ['white', 'dark']) {
+    const v = calGrid(kind, role);
+    if (v === undefined) msg.push(`Press Analyse again to use the ${role} frame you marked for the ${kind === 'ref' ? 'reference' : 'FPV screen'} (frame ${cal[kind][role].frame}).`);
+    g[kind + role] = v || null;
+    if (v) used.push(`${kind === 'ref' ? 'reference' : 'FPV'} ${role} = frame ${cal[kind][role].frame}`);
+  }
+  const ref = normRoi(A.rois.ref, level, minC, g.refwhite, g.refdark), fpv = normRoi(A.rois.fpv, level, minC, g.fpvwhite, g.fpvdark);
   const N = A.N, rf = ref.frac, ff = fpv.frac;
   const events = [];
-  const msg = [];
   if (!ref.nValid) msg.push('No flashing found inside the reference box. Is it on the computer screen?');
   if (!fpv.nValid) msg.push('No change found inside the FPV box. Is it on the goggles/monitor screen?');
   if (ref.nValid && fpv.nValid) {
@@ -603,7 +719,7 @@ function compute() {
     return { mean, sd, med: median(arr), min: Math.min(...arr), max: Math.max(...arr), n: arr.length };
   };
   R = {
-    fps, level, first, full, ref, fpv, events, msg,
+    fps, level, first, full, ref, fpv, events, msg, used,
     sFirst: stat(events.filter(e => e.firstMs != null).map(e => e.firstMs)),
     sFull: stat(events.filter(e => e.fullMs != null).map(e => e.fullMs)),
     sFill: stat(events.filter(e => e.fillMs != null).map(e => e.fillMs)),
@@ -627,6 +743,7 @@ function renderResults() {
   const notes = [...R.msg];
   if (R.sFirst) notes.push(`Timed from the reference screen's first change. One frame at ${fmt(R.fps, 0)} fps is ${fmt(frameMs, 2)} ms, so a single flash is only accurate to ±${fmt(frameMs, 1)} ms. The average of ${R.sFirst.n} flashes is about ±${fmt(Math.max(R.sFirst.sd, frameMs / Math.sqrt(12)) / Math.sqrt(R.sFirst.n), 1)} ms.`);
   if (R.sFirst && R.sFirst.n < 10) notes.push('Fewer than 10 flashes measured. Record a longer clip for a steadier average.');
+  notes.push(R.used.length ? `Levels you set: ${R.used.join(', ')}.${R.used.length < 4 ? ' The rest are automatic.' : ''}` : 'White and dark levels were set automatically.');
   if (A.missing) notes.push(`${A.missing} frame(s) could not be decoded and were filled with the neighbouring frame.`);
   $('#resNote').textContent = notes.join(' ');
   const tb = $('#evTable tbody');
@@ -906,7 +1023,7 @@ let rT = 0;
 window.addEventListener('resize', () => { clearTimeout(rT); rT = setTimeout(redrawAll, 100); });
 
 // debug hook (handy from the browser console)
-window.__fpv = { get V() { return V; }, get R() { return R; }, get A() { return A; }, boxes, loadFile, analyse, requestPreview };
+window.__fpv = { get V() { return V; }, get R() { return R; }, get A() { return A; }, boxes, cal, loadFile, analyse, requestPreview };
 
 route();
 })();

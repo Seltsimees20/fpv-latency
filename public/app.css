@@ -151,3 +151,18 @@ td .ms { font-weight: 600; } td .fr { color: var(--ink2); margin-left: 6px; }
 #flashStage[hidden] { display: none; }
 #flashCount { position: absolute; right: 14px; bottom: 10px; font: 14px ui-monospace, monospace; color: #555; mix-blend-mode: difference; }
 #flashHint { position: absolute; left: 0; right: 0; top: 45%; text-align: center; color: #666; font-size: 16px; transition: opacity .6s; }
+
+.calib { margin-top: 14px; border-top: 1px solid var(--grid); padding-top: 4px; }
+.opt { font-weight: 400; color: var(--ink2); font-size: 12px; margin-left: 6px; }
+.calrows { display: grid; gap: 8px; }
+.calrow { display: grid; grid-template-columns: 120px 1fr 1fr; gap: 10px; align-items: center; }
+@media (max-width: 640px) { .calrow { grid-template-columns: 1fr 1fr; } .calname { grid-column: 1 / -1; } }
+.calname { display: flex; align-items: center; gap: 8px; font-weight: 600; font-size: 13px; }
+.calcell { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.calv { font-size: 12px; color: var(--ink2); font-variant-numeric: tabular-nums; }
+.calv.set { color: var(--ink); }
+.calv button { background: none; border: 0; color: var(--ink2); cursor: pointer; font-size: 14px; padding: 0 4px; }
+.calv button:hover { color: var(--ink); }
+.calcell .btn { display: inline-flex; align-items: center; gap: 7px; }
+.swatch { width: 12px; height: 12px; border-radius: 3px; border: 1px solid #888; display: inline-block; }
+.swatch.w { background: #fff; } .swatch.d { background: #000; }

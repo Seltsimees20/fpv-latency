@@ -111,6 +111,23 @@
       <button class="btn small" id="stepBack" title="Previous frame">◀</button>
       <button class="btn small" id="stepFwd" title="Next frame">▶</button>
     </div>
+    <div class="calib" id="calib">
+      <h3>White and dark levels <span class="opt">optional</span></h3>
+      <p class="note">By default the page works out each screen's white and dark levels by itself. To set them yourself, scrub to a frame where a screen is <b>fully white</b> and press <b>This is white</b>. Then scrub to a frame where it is <b>dark</b> and press <b>This is dark</b>. Each screen has its own buttons, because the goggles go white a few frames after the computer screen.</p>
+      <div class="calrows">
+        <div class="calrow" data-kind="ref">
+          <span class="calname"><i class="dot ref"></i>Reference</span>
+          <div class="calcell"><button class="btn small" data-role="white"><i class="swatch w"></i>This is white</button><span class="calv" data-v="white">auto</span></div>
+          <div class="calcell"><button class="btn small" data-role="dark"><i class="swatch d"></i>This is dark</button><span class="calv" data-v="dark">auto</span></div>
+        </div>
+        <div class="calrow" data-kind="fpv">
+          <span class="calname"><i class="dot fpv"></i>FPV screen</span>
+          <div class="calcell"><button class="btn small" data-role="white"><i class="swatch w"></i>This is white</button><span class="calv" data-v="white">auto</span></div>
+          <div class="calcell"><button class="btn small" data-role="dark"><i class="swatch d"></i>This is dark</button><span class="calv" data-v="dark">auto</span></div>
+        </div>
+      </div>
+      <p class="warn" id="calMsg"></p>
+    </div>
   </div>
 
   <div class="card" id="settingsCard" hidden>

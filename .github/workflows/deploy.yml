@@ -1,0 +1,26 @@
+name: Deploy to Cloudflare Pages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      deployments: write
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      PROJECT: fpv-latency
+    steps:
+      - uses: actions/checkout@v4
+
+      # Creates the Pages project the first time; does nothing if it already exists.
+      - name: Create Pages project (first run only)
+        run: npx --yes wrangler@3 pages project create "$PROJECT" --production-branch=main || true
+
+      - name: Deploy the public/ folder
+        run: npx --yes wrangler@3 pages deploy public --project-name="$PROJECT" --branch=main

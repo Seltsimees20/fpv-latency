@@ -106,7 +106,7 @@
       <div class="stage-msg" id="stageMsg"></div>
     </div>
     <div class="scrub">
-      <button class="btn small" id="playBtn" title="Play / pause (space)">▶ Play</button>
+      <button class="btn small" id="playBtn" title="Play / pause (P)">▶ Play</button>
       <select id="speed" aria-label="Playback speed">
         <option value="1">1× real time</option>
         <option value="2">2× slow-mo</option>
@@ -117,6 +117,23 @@
       <span id="frameLabel" class="mono">frame 0</span>
       <button class="btn small" id="stepBack" title="Previous frame (←)">◀</button>
       <button class="btn small" id="stepFwd" title="Next frame (→)">▶</button>
+    </div>
+    <div class="manual" id="manual">
+      <h3>Manual measuring</h3>
+      <p class="note">Step through the frames with <kbd>←</kbd> <kbd>→</kbd>, or hold <kbd>Shift</kbd> to jump 10 frames. Press <kbd>Space</kbd> on the frame where the <b class="c-ref">computer screen</b> starts to change, then press <kbd>Space</kbd> again on the frame where the <b class="c-fpv">goggles</b> change. The latency is calculated right away. <kbd>Esc</kbd> cancels a started measurement, <kbd>Backspace</kbd> deletes the last one, and <kbd>P</kbd> plays or pauses.</p>
+      <div class="mstatus">
+        <button class="btn small" id="markBtn">Mark this frame <kbd>Space</kbd></button>
+        <span id="mStatus"></span>
+      </div>
+      <div id="mRes" hidden>
+        <div class="kpis small" id="mKpis"></div>
+        <div class="tablewrap mtable">
+          <table id="mTable">
+            <thead><tr><th>#</th><th>Screen changes</th><th>Goggles change</th><th>Frames</th><th>Latency</th><th></th></tr></thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
     </div>
     <div class="calib" id="calib">
       <h3>White and dark levels <span class="opt">optional</span></h3>

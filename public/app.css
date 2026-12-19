@@ -179,3 +179,13 @@ select { font: 14px system-ui, sans-serif; }
 #speed { width: auto; padding: 5px 8px; font-size: 13px; }
 #playBtn { min-width: 84px; }
 @media (max-width: 640px) { .scrub { flex-wrap: wrap; } .scrub input[type=range] { flex-basis: 100%; order: 5; } #frameLabel { min-width: 0; } }
+
+.manual { margin-top: 14px; border-top: 1px solid var(--grid); padding-top: 4px; }
+.mstatus { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin: 8px 0; font-size: 14px; }
+.mstatus .btn kbd { margin-left: 6px; }
+#mStatus b { font-variant-numeric: tabular-nums; }
+#mStatus .live { color: var(--fpv); font-weight: 700; }
+.mtable { max-height: 260px; margin-top: 10px; }
+#mTable td button { background: none; border: 0; color: var(--ink2); cursor: pointer; font-size: 14px; }
+#mTable td button:hover { color: var(--ink); }
+#mRes .kpis { margin-top: 6px; }

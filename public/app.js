@@ -367,9 +367,14 @@ $('#speed').addEventListener('change', () => {
   else restartClock();
 });
 document.addEventListener('keydown', e => {
-  if ($('#page-calc').hidden || !V || $('#selectCard').hidden) return;
-  if (e.target.closest('input, select, textarea, button')) return;
-  if (e.key === ' ') { e.preventDefault(); if (PB.on) stopPlay(); else play(); }
+  if ($('#page-calc').hidden || !V || $('#selectCard').hidden || e.ctrlKey || e.metaKey || e.altKey) return;
+  const tg = e.target;
+  if (tg.closest('input[type=number], select, textarea')) return;
+  if (tg.matches('input[type=range]') && e.key !== ' ') return; // the slider moves itself with the arrows
+  if (e.key === ' ') { e.preventDefault(); if (tg.blur && tg !== document.body) tg.blur(); markFrame(); }
+  else if (e.key === 'p' || e.key === 'P') { e.preventDefault(); if (PB.on) stopPlay(); else play(); }
+  else if (e.key === 'Escape' && M.start != null) { M.start = null; renderManual(); }
+  else if (e.key === 'Backspace' && M.list.length) { e.preventDefault(); M.list.pop(); renderManual(); }
   else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
     e.preventDefault();
     const p = clamp(P.want + (e.key === 'ArrowLeft' ? -1 : 1) * (e.shiftKey ? 10 : 1), 0, V.n - 1);
@@ -405,6 +410,7 @@ SETTINGS.forEach(id => {
 
 function resetCalc() {
   stopPlay();
+  M.start = null; M.list = []; renderManual();
   if (V?.video) { URL.revokeObjectURL(V.video.src); V.video.remove(); }
   V = null; A = null; R = null; selEv = -1;
   boxes.ref = boxes.fpv = null;
@@ -530,7 +536,51 @@ function setupPreviewCanvas() {
   const cv = $('#preview'); cv.width = w; cv.height = h;
   P.have = -1;
 }
-function frameLabel(p) { $('#frameLabel').textContent = `frame ${p} · ${fmt(p / num('#capFps', 240), 3)} s`; }
+function frameLabel(p) { $('#frameLabel').textContent = `frame ${p} · ${fmt(p / num('#capFps', 240), 3)} s`; manualStatus(); }
+
+/* ---- manual measuring: Space on the screen frame, Space on the goggles frame ---- */
+const M = { start: null, list: [] };
+function markFrame() {
+  if (!V) return;
+  if (PB.on) stopPlay();
+  const p = P.want;
+  if (M.start == null) M.start = p;
+  else if (p === M.start) { $('#mStatus').textContent = 'That is the same frame. Step to the frame where the goggles change, then press Space.'; return; }
+  else { M.list.push({ a: Math.min(M.start, p), b: Math.max(M.start, p) }); M.start = null; }
+  renderManual();
+}
+function manualStatus() {
+  const el = $('#mStatus'); if (!el || !V) return;
+  const fps = Math.max(1, num('#capFps', 240)), p = P.want;
+  if (M.start == null) {
+    el.innerHTML = M.list.length ? `Saved ${M.list.length}. Go to the next flash and press <kbd>Space</kbd> where the computer screen changes.` : 'Press <kbd>Space</kbd> on the frame where the computer screen starts to change.';
+  } else {
+    const d = p - M.start;
+    el.innerHTML = `Screen frame <b>#${M.start}</b> marked. Now at #${p}: <span class="live">${d} frame${Math.abs(d) === 1 ? '' : 's'} = ${fmt(Math.abs(d) * 1000 / fps)} ms</span>. Press <kbd>Space</kbd> on the frame where the goggles change.`;
+  }
+}
+function renderManual() {
+  manualStatus();
+  const fps = Math.max(1, num('#capFps', 240));
+  $('#mRes').hidden = !M.list.length;
+  if (!M.list.length) return;
+  const ms = M.list.map(m => (m.b - m.a) * 1000 / fps);
+  const mean = ms.reduce((x, y) => x + y, 0) / ms.length;
+  const k = (l, v, sub) => `<div class="kpi"><div class="kpi-label">${l}</div><div class="kpi-val">${v}</div><div class="kpi-sub">${sub}</div></div>`;
+  $('#mKpis').innerHTML =
+    k('Average', `${fmt(mean)}<small>ms</small>`, `${ms.length} measurement${ms.length === 1 ? '' : 's'}`) +
+    k('Median', `${fmt(median(ms))}<small>ms</small>`, '') +
+    k('Range', `${fmt(Math.min(...ms))}–${fmt(Math.max(...ms))}<small>ms</small>`, `1 frame = ${fmt(1000 / fps, 2)} ms`);
+  $('#mTable tbody').innerHTML = M.list.map((m, i) => `<tr data-i="${i}"><td>${i + 1}</td><td class="mono">#${m.a}</td><td class="mono">#${m.b}</td><td>${m.b - m.a}</td><td><span class="ms">${fmt(ms[i])} ms</span></td><td><button data-del="${i}" title="Delete">✕</button></td></tr>`).reverse().join('');
+}
+$('#markBtn').addEventListener('click', e => { e.currentTarget.blur(); markFrame(); });
+$('#mTable tbody').addEventListener('click', e => {
+  const del = e.target.closest('[data-del]');
+  if (del) { M.list.splice(+del.dataset.del, 1); renderManual(); return; }
+  const tr = e.target.closest('tr'); if (!tr) return;
+  const m = M.list[+tr.dataset.i]; $('#frameSlider').value = m.a; requestPreview(m.a);
+});
+$('#capFps').addEventListener('change', renderManual);
 function requestPreview(p) {
   P.want = clamp(p | 0, 0, V.n - 1);
   frameLabel(P.want);

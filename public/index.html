@@ -1,0 +1,215 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FPV Latency Meter</title>
+<meta name="claude:search" content="A two-tab tool for measuring FPV drone video latency. The Test tab flashes the screen white in fullscreen while a phone films it at 240 fps. The Calculator tab takes that video, lets you box the reference screen and the goggles screen, and reports first-pixel and whole-image latency with charts and a filmstrip. Glass-to-glass latency tester, dark theme.">
+<meta name="description" content="Measure FPV glass-to-glass video latency with a flashing screen and a 240 fps phone video.">
+<meta name="theme-color" content="#0b0b0b">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230b0b0b'/%3E%3Crect x='5' y='9' width='10' height='14' rx='2' fill='%23338ced'/%3E%3Crect x='17' y='9' width='10' height='14' rx='2' fill='%23e76624'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <span class="logo" aria-hidden="true"><i class="l-ref"></i><i class="l-fpv"></i></span>
+    <div>
+      <h1>FPV Latency Meter</h1>
+      <p class="sub">Glass-to-glass latency from a 240&nbsp;fps phone video</p>
+    </div>
+  </div>
+  <nav class="tabs" role="tablist">
+    <a href="#test" role="tab" id="tab-test" class="tab">1 · Test</a>
+    <a href="#calc" role="tab" id="tab-calc" class="tab">2 · Calculator</a>
+  </nav>
+</header>
+
+<main>
+<!-- ============================== TEST TAB ============================== -->
+<section id="page-test" class="page" role="tabpanel" aria-labelledby="tab-test">
+  <div class="grid2">
+    <div class="card">
+      <h2>How to set it up</h2>
+      <ol class="steps">
+        <li>Open this tab on a computer or laptop. A high refresh rate screen is best.</li>
+        <li>Point the <b>FPV camera</b> at that screen so it sees the flashing area.</li>
+        <li>Place the <b>goggles or FPV monitor</b> right next to the screen.</li>
+        <li>Set your phone to <b>240&nbsp;fps slow motion</b>, and frame it so both the computer screen <i>and</i> the goggles/monitor screen are in the shot. Lock exposure if you can, and avoid auto-brightness.</li>
+        <li>Press <b>Start flashing</b>, record for 10–20&nbsp;seconds (20+ flashes), then press <kbd>Esc</kbd> or tap the screen to stop.</li>
+        <li>Open <a href="#calc">2 · Calculator</a> and upload the video.</li>
+      </ol>
+      <p class="note">The computer screen is the time reference, so its own display lag cancels out. The result is camera → transmitter → receiver → goggle display lag.</p>
+    </div>
+
+    <div class="card">
+      <h2>Flash settings</h2>
+      <div class="form">
+        <label><span class="lbl">White flash length <span class="unit">ms</span></span>
+          <input type="number" id="fWhite" min="30" max="2000" step="10" value="250"></label>
+        <label><span class="lbl">Black gap, shortest <span class="unit">ms</span></span>
+          <input type="number" id="fBlackMin" min="100" max="5000" step="10" value="450"></label>
+        <label><span class="lbl">Black gap, longest <span class="unit">ms</span></span>
+          <input type="number" id="fBlackMax" min="100" max="5000" step="10" value="900"></label>
+        <label class="check"><input type="checkbox" id="fCounter"> Show flash counter in the corner</label>
+      </div>
+      <p class="note">The gap is random between the shortest and longest value, so flashes don't line up with the camera frames in the same way every time. Averaging many flashes then gives sub-frame accuracy.</p>
+      <button id="startFlash" class="btn primary big">▶ Start flashing</button>
+      <p class="note" id="flashSummary"></p>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>Example framing</h2>
+    <svg class="diagram" viewBox="0 0 720 220" role="img" aria-label="Phone recording both the computer screen and the FPV goggles screen">
+      <rect x="20" y="30" width="250" height="150" rx="8" fill="#efefef" stroke="#338ced" stroke-width="4"/>
+      <text x="145" y="112" text-anchor="middle" font-size="18" fill="#191919" font-weight="600">Computer screen</text>
+      <text x="145" y="135" text-anchor="middle" font-size="13" fill="#444">flashing white</text>
+      <circle cx="330" cy="105" r="18" fill="#2a2a2a" stroke="#777" stroke-width="2"/><circle cx="330" cy="105" r="8" fill="#111"/>
+      <text x="330" y="150" text-anchor="middle" font-size="13" fill="#9c9c9c">FPV cam</text>
+      <path d="M312 105 L276 105" stroke="#777" stroke-width="2" stroke-dasharray="4 4"/>
+      <rect x="390" y="55" width="160" height="100" rx="10" fill="#222" stroke="#e76624" stroke-width="4"/>
+      <text x="470" y="110" text-anchor="middle" font-size="15" fill="#efefef" font-weight="600">Goggles / monitor</text>
+      <rect x="600" y="60" width="60" height="110" rx="10" fill="#2a2a2a" stroke="#777" stroke-width="2"/>
+      <circle cx="630" cy="78" r="6" fill="#111" stroke="#777"/>
+      <text x="630" y="195" text-anchor="middle" font-size="13" fill="#9c9c9c">Phone · 240 fps</text>
+      <path d="M598 100 C 560 20, 300 10, 270 40" stroke="#555" stroke-width="1.5" fill="none" stroke-dasharray="3 5"/>
+      <path d="M598 110 L552 105" stroke="#555" stroke-width="1.5" fill="none" stroke-dasharray="3 5"/>
+    </svg>
+  </div>
+</section>
+
+<!-- ============================ CALCULATOR TAB =========================== -->
+<section id="page-calc" class="page" role="tabpanel" aria-labelledby="tab-calc" hidden>
+  <div class="card" id="dropCard">
+    <h2>1 · Upload your video</h2>
+    <label class="drop" id="drop">
+      <input type="file" id="fileIn" accept="video/*,.mov,.mp4,.m4v">
+      <span class="drop-main">Drop the slow-motion video here, or click to choose</span>
+      <span class="drop-sub">MP4 / MOV (H.264 or HEVC). The video stays on your device. Nothing is uploaded.</span>
+    </label>
+    <div id="fileInfo" class="fileinfo"></div>
+  </div>
+
+  <div class="card" id="selectCard" hidden>
+    <h2>2 · Mark the two screens</h2>
+    <p class="note">Pick a frame where both screens are clearly visible. Then drag a box over the <b class="c-ref">computer screen</b> (the flashing reference) and a box over the <b class="c-fpv">goggles / monitor screen</b>. Keep each box inside the screen's image area.</p>
+    <div class="toolbar">
+      <div class="seg" role="group" aria-label="Which box to draw">
+        <button class="segbtn active" id="modeRef"><i class="dot ref"></i>Reference box: computer screen</button>
+        <button class="segbtn" id="modeFpv"><i class="dot fpv"></i>FPV box: goggles / monitor</button>
+      </div>
+      <button class="btn" id="rotateBtn" title="Rotate the frame if it shows sideways">⟳ Rotate</button>
+    </div>
+    <div class="stage" id="stageWrap">
+      <canvas id="preview"></canvas>
+      <div class="stage-msg" id="stageMsg"></div>
+    </div>
+    <div class="scrub">
+      <input type="range" id="frameSlider" min="0" max="0" value="0" aria-label="Preview frame">
+      <span id="frameLabel" class="mono">frame 0</span>
+      <button class="btn small" id="stepBack" title="Previous frame">◀</button>
+      <button class="btn small" id="stepFwd" title="Next frame">▶</button>
+    </div>
+  </div>
+
+  <div class="card" id="settingsCard" hidden>
+    <h2>3 · Analyse</h2>
+    <div class="form cols">
+      <label><span class="lbl">Recorded at <span class="unit">fps</span></span>
+        <input type="number" id="capFps" min="1" max="2000" step="1" value="240"></label>
+      <label><span class="lbl">Start at frame</span>
+        <span class="inline"><input type="number" id="rangeA" min="0" value="0"><button class="btn small" id="setA" title="Use the preview frame">here</button></span></label>
+      <label><span class="lbl">End at frame</span>
+        <span class="inline"><input type="number" id="rangeB" min="0" value="0"><button class="btn small" id="setB" title="Use the preview frame">here</button></span></label>
+    </div>
+    <details class="adv">
+      <summary>Detection settings</summary>
+      <div class="form cols">
+        <label><span class="lbl">"Changed" brightness level <span class="unit">% from dark to white</span></span>
+          <input type="number" id="sLevel" min="10" max="90" step="5" value="50"></label>
+        <label><span class="lbl">First change: share of screen <span class="unit">%</span></span>
+          <input type="number" id="sFirst" min="0.1" max="50" step="0.1" value="1"></label>
+        <label><span class="lbl">Whole image: share of screen <span class="unit">%</span></span>
+          <input type="number" id="sFull" min="50" max="100" step="1" value="95"></label>
+        <label><span class="lbl">Min. contrast for a cell <span class="unit">0–255</span></span>
+          <input type="number" id="sContrast" min="2" max="100" step="1" value="12"></label>
+      </div>
+      <p class="note">Each box is split into a grid of up to 40×40 cells. A cell counts as changed when it is past the brightness level between its own dark and white values. <b>First change</b> is when the first cells change, which is when the first pixels show white. <b>Whole image</b> is when nearly all cells have changed. Changing these settings updates the result immediately, without re-reading the video.</p>
+    </details>
+    <div class="analyse-row">
+      <button class="btn primary big" id="analyseBtn" disabled>Analyse video</button>
+      <div class="progress" id="progWrap" hidden><div class="bar" id="progBar"></div><span id="progText" class="mono"></span></div>
+    </div>
+    <p class="warn" id="analyseMsg"></p>
+  </div>
+
+  <div id="results" hidden>
+    <div class="card">
+      <h2>Result</h2>
+      <div class="kpis">
+        <div class="kpi"><div class="kpi-label">First pixel change</div><div class="kpi-val" id="kFirst">–</div><div class="kpi-sub" id="kFirstSub"></div></div>
+        <div class="kpi"><div class="kpi-label">Whole image changed</div><div class="kpi-val" id="kFull">–</div><div class="kpi-sub" id="kFullSub"></div></div>
+        <div class="kpi"><div class="kpi-label">Screen fill time (scan-out)</div><div class="kpi-val" id="kScan">–</div><div class="kpi-sub" id="kScanSub"></div></div>
+        <div class="kpi"><div class="kpi-label">Flashes measured</div><div class="kpi-val" id="kCount">–</div><div class="kpi-sub" id="kCountSub"></div></div>
+      </div>
+      <p class="note" id="resNote"></p>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <h2>Whole video</h2>
+        <div class="legend"><span><i class="sw ref"></i>Reference (computer)</span><span><i class="sw fpv"></i>FPV screen</span></div>
+      </div>
+      <p class="note">Share of each box that is changed (white). Ticks mark detected flashes. Click near a flash to open it.</p>
+      <div class="chartwrap"><canvas id="overview" class="chart"></canvas><div class="tip" id="ovTip" hidden></div></div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <h2>Flashes</h2>
+        <button class="btn small" id="csvBtn">Download CSV</button>
+      </div>
+      <div class="tablewrap">
+        <table id="evTable">
+          <thead><tr><th>#</th><th>Ref. frame</th><th>First change</th><th>Whole image</th><th>Fill time</th><th>Status</th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="card" id="detail" hidden>
+      <div class="card-head">
+        <h2 id="detTitle">Flash</h2>
+        <div class="navbtns"><button class="btn small" id="detPrev">◀ Prev</button><button class="btn small" id="detNext">Next ▶</button></div>
+      </div>
+      <div class="kpis small" id="detKpis"></div>
+      <div class="card-head sub">
+        <h3>Frame by frame</h3>
+        <div class="legend"><span><i class="sw ref"></i>Reference</span><span><i class="sw fpv"></i>FPV screen</span></div>
+      </div>
+      <div class="chartwrap"><canvas id="evChart" class="chart short"></canvas><div class="tip" id="evTip" hidden></div></div>
+      <h3>Video frames</h3>
+      <p class="note">Each pair is the reference box (left) and FPV box (right). The time is counted from the reference's first change.</p>
+      <div class="film" id="film"></div>
+      <div class="scanrow">
+        <div>
+          <h3>Where the FPV screen changed first</h3>
+          <p class="note">Each cell is coloured by when it turned white. Light cells changed first and dark cells changed last. The pattern shows the direction the screen draws a new image (its scan-out).</p>
+        </div>
+        <div class="scanbox"><canvas id="scanMap"></canvas><div class="scanlegend" id="scanLegend"></div></div>
+      </div>
+    </div>
+  </div>
+</section>
+</main>
+
+<footer class="foot">Runs entirely in your browser. Frame-exact decoding uses WebCodecs (Chrome, Edge, Safari 16.4+, Firefox 130+).</footer>
+
+<!-- full-screen flash stage -->
+<div id="flashStage" hidden><div id="flashCount"></div><div id="flashHint">Tap or press Esc to stop</div></div>
+
+<script src="vendor/mp4box.all.min.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

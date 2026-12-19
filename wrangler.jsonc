@@ -1,0 +1,9 @@
+{
+  // Cloudflare Workers static site: serves everything in ./public
+  "name": "fpv-latency",
+  "compatibility_date": "2026-12-01",
+  "assets": {
+    "directory": "./public",
+    "not_found_handling": "single-page-application"
+  }
+}

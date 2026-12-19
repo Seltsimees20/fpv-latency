@@ -152,7 +152,7 @@
         <label><span class="lbl">Min. contrast for a cell <span class="unit">0–255</span></span>
           <input type="number" id="sContrast" min="2" max="100" step="1" value="12"></label>
       </div>
-      <p class="note">Each box is split into a grid of up to 40×40 cells. A cell counts as changed when it is past the brightness level between its own dark and white values. <b>First change</b> is when the first cells change, which is when the first pixels show white. <b>Whole image</b> is when nearly all cells have changed. Changing these settings updates the result immediately, without re-reading the video.</p>
+      <p class="note">Each box is split into a grid of up to 40×40 cells. Each flash is measured with its own dark level (just before the flash) and white level (just after it), so slow changes in brightness or exposure don't matter. Cells that barely change, like bezels or the room, are ignored. A cell counts as changed when it is past the brightness level between its dark and white values, and a change has to last two frames, so single-frame noise doesn't count. <b>First change</b> is when the first cells change, which is when the first pixels show white. <b>Whole image</b> is when nearly all cells have changed. Changing these settings updates the result immediately, without re-reading the video.</p>
     </details>
     <div class="analyse-row">
       <button class="btn primary big" id="analyseBtn" disabled>Analyse video</button>
@@ -198,7 +198,7 @@
     <div class="card" id="detail" hidden>
       <div class="card-head">
         <h2 id="detTitle">Flash</h2>
-        <div class="navbtns"><button class="btn small" id="detPrev">◀ Prev</button><button class="btn small" id="detNext">Next ▶</button></div>
+        <div class="navbtns"><button class="btn small" id="detReset" hidden>Undo my edits</button><button class="btn small" id="detExclude">Exclude this flash</button><button class="btn small" id="detPrev">◀ Prev</button><button class="btn small" id="detNext">Next ▶</button></div>
       </div>
       <div class="kpis small" id="detKpis"></div>
       <div class="card-head sub">
@@ -207,7 +207,7 @@
       </div>
       <div class="chartwrap"><canvas id="evChart" class="chart short"></canvas><div class="tip" id="evTip" hidden></div></div>
       <h3>Video frames</h3>
-      <p class="note">Each pair is the reference box (left) and FPV box (right). The time is counted from the reference's first change.</p>
+      <p class="note">Each pair is the reference box (left) and FPV box (right). The time is counted from the reference's first change. If a flash was read wrong, press <b>First</b> under the frame where the goggles start to change and <b>Whole</b> under the frame where they are fully white. You can also exclude a bad flash.</p>
       <div class="film" id="film"></div>
       <div class="scanrow">
         <div>

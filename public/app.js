@@ -626,6 +626,7 @@ async function analyse() {
   A = { a, b, N, rois, missing, calGrids, boxes: { ref: { ...boxes.ref }, fpv: { ...boxes.fpv } }, secs: (performance.now() - t0) / 1000 };
   $('#progWrap').hidden = true; btn.disabled = false;
   selEv = -1;
+  edits.clear();
   compute();
   $('#results').hidden = false;
   renderResults();
@@ -635,29 +636,76 @@ async function analyse() {
 $('#analyseBtn').addEventListener('click', analyse);
 
 /* ---- detection ---- */
-function normRoi(r, level, minContrast, wGrid, dGrid) {
+const edits = new Map(); // manual fixes per flash, keyed by absolute trigger frame: {first, full, excluded}
+
+// Mark cells that really change: at least minC, at least 40% of the contrast of the strongest cells,
+// and (when known) at least 3× the cell's own frame-to-frame noise.
+function finishLevels(lo, hi, minC, noise) {
+  const cells = lo.length, con = new Float32Array(cells);
+  for (let c = 0; c < cells; c++) con[c] = hi[c] - lo[c];
+  const sorted = Float32Array.from(con).sort();
+  const need = Math.max(minC, 0.4 * (sorted[Math.floor((cells - 1) * 0.9)] || 0));
+  const valid = new Uint8Array(cells); let nValid = 0;
+  for (let c = 0; c < cells; c++) if (con[c] >= need && (!noise || con[c] >= 3 * noise[c])) { valid[c] = 1; nValid++; }
+  return { lo, hi, valid, nValid };
+}
+// Whole-video levels: 5th / 95th percentile per cell, or the frames you marked.
+function globalLevels(r, minC, wGrid, dGrid) {
   const { cells, data } = r, N = data.length / cells;
-  const thr = new Float32Array(cells), lo = new Float32Array(cells), hi = new Float32Array(cells), valid = new Uint8Array(cells);
-  const hist = new Uint32Array(256);
+  const lo = new Float32Array(cells), hi = new Float32Array(cells), hist = new Uint32Array(256);
   const pLo = Math.floor(N * 0.05), pHi = Math.floor(N * 0.95);
-  let nValid = 0;
   for (let c = 0; c < cells; c++) {
-    hist.fill(0);
-    let acc = 0, l = -1, h = -1;
-    if (!wGrid || !dGrid) for (let i = 0; i < N; i++) hist[data[i * cells + c]]++;
-    for (let v = 0; v < 256; v++) { acc += hist[v]; if (l < 0 && acc > pLo) l = v; if (h < 0 && acc > pHi) { h = v; break; } }
-    if (dGrid) l = dGrid[c];
-    if (wGrid) h = wGrid[c];
-    lo[c] = l; hi[c] = h; thr[c] = l + level * (h - l);
-    if (h - l >= minContrast) { valid[c] = 1; nValid++; }
+    let l = -1, h = -1;
+    if (!wGrid || !dGrid) {
+      hist.fill(0);
+      for (let i = 0; i < N; i++) hist[data[i * cells + c]]++;
+      for (let v = 0, acc = 0; v < 256; v++) { acc += hist[v]; if (l < 0 && acc > pLo) l = v; if (acc > pHi) { h = v; break; } }
+    }
+    lo[c] = dGrid ? dGrid[c] : l; hi[c] = wGrid ? wGrid[c] : h;
   }
-  const frac = new Float32Array(N);
-  if (nValid) for (let i = 0; i < N; i++) {
+  return finishLevels(lo, hi, minC);
+}
+function quant(buf, n, q) { const a = buf.slice(0, n).sort(); return a[Math.min(n - 1, Math.round(q * (n - 1)))]; }
+// Levels for one flash: dark = median just before it, white = 90th percentile after it.
+function localLevels(r, d0, d1, w0, w1, minC, wGrid, dGrid) {
+  const { cells, data } = r, lo = new Float32Array(cells), hi = new Float32Array(cells);
+  const noise = dGrid ? null : new Float32Array(cells);
+  const buf = new Float32Array(Math.max(d1 - d0, w1 - w0) + 1);
+  for (let c = 0; c < cells; c++) {
+    if (dGrid) lo[c] = dGrid[c];
+    else {
+      let n = 0; for (let j = d0; j <= d1; j++) buf[n++] = data[j * cells + c];
+      lo[c] = quant(buf, n, 0.5);
+      for (let q = 0; q < n; q++) buf[q] = Math.abs(buf[q] - lo[c]);
+      noise[c] = Math.max(1, 1.4826 * quant(buf, n, 0.5));
+    }
+    if (wGrid) hi[c] = wGrid[c];
+    else { let n = 0; for (let j = w0; j <= w1; j++) buf[n++] = data[j * cells + c]; hi[c] = quant(buf, n, 0.9); }
+  }
+  return finishLevels(lo, hi, minC, noise);
+}
+// Mean brightness of the changing cells, 0 = dark and 1 = white, for every frame.
+function signal(r, L) {
+  const { cells, data } = r, N = data.length / cells, out = new Float32Array(N);
+  if (!L.nValid) return out;
+  for (let i = 0; i < N; i++) {
+    let s = 0; const off = i * cells;
+    for (let c = 0; c < cells; c++) if (L.valid[c]) s += clamp((data[off + c] - L.lo[c]) / Math.max(1, L.hi[c] - L.lo[c]), 0, 1);
+    out[i] = s / L.nValid;
+  }
+  return out;
+}
+// Share of changing cells past the brightness level, for frames i0..i1.
+function fracs(r, L, level, i0, i1) {
+  const { cells, data } = r, out = new Float32Array(i1 - i0 + 1);
+  if (!L.nValid) return out;
+  const thr = new Float32Array(cells); for (let c = 0; c < cells; c++) thr[c] = L.lo[c] + level * (L.hi[c] - L.lo[c]);
+  for (let i = i0; i <= i1; i++) {
     let n = 0; const off = i * cells;
-    for (let c = 0; c < cells; c++) if (valid[c] && data[off + c] >= thr[c]) n++;
-    frac[i] = n / nValid;
+    for (let c = 0; c < cells; c++) if (L.valid[c] && data[off + c] >= thr[c]) n++;
+    out[i - i0] = n / L.nValid;
   }
-  return { thr, lo, hi, valid, nValid, frac };
+  return out;
 }
 
 function compute() {
@@ -674,43 +722,73 @@ function compute() {
     g[kind + role] = v || null;
     if (v) used.push(`${kind === 'ref' ? 'reference' : 'FPV'} ${role} = frame ${cal[kind][role].frame}`);
   }
-  const ref = normRoi(A.rois.ref, level, minC, g.refwhite, g.refdark), fpv = normRoi(A.rois.fpv, level, minC, g.fpvwhite, g.fpvdark);
-  const N = A.N, rf = ref.frac, ff = fpv.frac;
+  const N = A.N, rr = A.rois.ref, fr = A.rois.fpv;
+  const gRef = globalLevels(rr, minC, g.refwhite, g.refdark), gFpv = globalLevels(fr, minC, g.fpvwhite, g.fpvdark);
+  const refSig = signal(rr, gRef), fpvSig = signal(fr, gFpv);
   const events = [];
-  if (!ref.nValid) msg.push('No flashing found inside the reference box. Is it on the computer screen?');
-  if (!fpv.nValid) msg.push('No change found inside the FPV box. Is it on the goggles/monitor screen?');
-  if (ref.nValid && fpv.nValid) {
-    const maxWin = Math.round(fps * 0.6), maxWalk = Math.round(fps * 0.1);
-    let armed = false, lastLow = -1;
+  if (!gRef.nValid) msg.push('No flashing found inside the reference box. Is it on the computer screen?');
+  if (!gFpv.nValid) msg.push('No change found inside the FPV box. Is it on the goggles/monitor screen?');
+  if (gRef.nValid) {
+    // 1) find flashes on the reference (with hysteresis so noise can't double-trigger)
     const trig = [];
+    let armed = false;
     for (let i = 0; i < N; i++) {
-      if (rf[i] < first) { lastLow = i; armed = true; }
-      else if (armed && rf[i] >= 0.5) { trig.push({ i, lastLow }); armed = false; }
+      if (refSig[i] < 0.25) armed = true;
+      else if (armed && refSig[i] >= 0.5) { trig.push(i); armed = false; }
     }
-    trig.forEach((t, n) => {
-      const e = { n: n + 1, ok: false, status: '' };
-      e.refFirst = t.lastLow + 1;
-      if (t.lastLow < 0 || t.i - t.lastLow > maxWalk) { e.refFirst = t.i; e.status = 'reference too noisy'; }
-      const nextStart = n + 1 < trig.length ? trig[n + 1].lastLow + 1 : N;
-      const end = Math.min(N, nextStart, e.refFirst + maxWin);
-      e.refFull = null; for (let j = e.refFirst; j < end; j++) if (rf[j] >= full) { e.refFull = j; break; }
-      e.fpvFirst = null; e.fpvFull = null;
-      if (!e.status && ff[e.refFirst] >= first) e.status = 'FPV already changed at the start';
-      if (!e.status) {
-        for (let j = e.refFirst; j < end; j++) if (ff[j] >= first) { e.fpvFirst = j; break; }
-        if (e.fpvFirst != null) for (let j = e.fpvFirst; j < end; j++) if (ff[j] >= full) { e.fpvFull = j; break; }
-        if (e.fpvFirst == null) e.status = end >= N ? 'video ends too soon' : 'no FPV change found';
-        else if (e.fpvFull == null) e.status = end >= N ? 'video ends too soon' : `FPV never reached ${Math.round(full * 100)}%`;
-        else { e.ok = true; e.status = 'ok'; }
+    if (!trig.length) msg.push('No flashes were detected in the reference box.');
+    const back = Math.max(4, Math.round(fps * 0.03)), darkLen = Math.max(3, Math.round(fps * 0.04));
+    // first frame j in [from, to] where f stays >= t for this and the next frame
+    // first frame j in [from, to] where f >= t, and the next `hold` frames stay >= t2
+    const cross = (f, off, from, to, t, t2, hold = 1) => {
+      outer: for (let j = from; j <= to; j++) {
+        if (f[j - off] < t) continue;
+        for (let k = 1; k <= hold && j + k <= to; k++) if (f[j + k - off] < t2) continue outer;
+        return j;
       }
-      e.end = end;
-      const ms = f => f == null ? null : (f - e.refFirst) * 1000 / fps;
+      return null;
+    };
+    // 2) measure each flash with its own dark / white levels
+    trig.forEach((t, n) => {
+      const e = { n: n + 1, t, key: A.a + t, ok: false, status: '', edited: false, excluded: false };
+      const prev = n ? trig[n - 1] : -1, next = n + 1 < trig.length ? trig[n + 1] : N + back;
+      e.d0 = Math.max(0, prev + 1, t - back - darkLen); e.d1 = t - back;
+      e.end = Math.min(N - 1, next - back - 1, t + Math.round(fps * 0.5));
+      e.refFirst = t; e.refFull = e.fpvFirst = e.fpvFull = null;
+      if (e.d1 < e.d0) { e.d0 = e.d1 = Math.max(0, t - 1); e.status = 'too close to the start'; }
+      const Lr = localLevels(rr, e.d0, e.d1, t, Math.min(e.end, t + Math.round(fps * 0.15)), minC, g.refwhite, g.refdark);
+      const Lf = localLevels(fr, e.d0, e.d1, t, e.end, minC, g.fpvwhite, g.fpvdark);
+      e.Lf = Lf;
+      e.rf = fracs(rr, Lr, level, e.d0, e.end);
+      e.ff = fracs(fr, Lf, level, e.d0, e.end);
+      let j = t; while (j - 1 > e.d1 && e.rf[j - 1 - e.d0] >= first) j--;
+      e.refFirst = j;
+      e.refFull = cross(e.rf, e.d0, e.refFirst, e.end, full, full - 0.05);
+      if (!e.status) {
+        if (!Lf.nValid) e.status = 'FPV screen did not change';
+        else if (e.ff[e.refFirst - 1 - e.d0] >= first && e.refFirst - 1 > e.d1) e.status = 'FPV changed before the reference';
+        else {
+          e.fpvFirst = cross(e.ff, e.d0, e.refFirst, e.end, first, first, 2);
+          if (e.fpvFirst != null) e.fpvFull = cross(e.ff, e.d0, e.fpvFirst, e.end, full, full - 0.05);
+          if (e.fpvFirst == null) e.status = e.end >= N - 1 ? 'video ends too soon' : 'no FPV change found';
+          else if (e.fpvFull == null) e.status = e.end >= N - 1 ? 'video ends too soon' : `FPV never reached ${Math.round(full * 100)}%`;
+        }
+      }
+      e.autoFirst = e.fpvFirst; e.autoFull = e.fpvFull;
+      const ed = edits.get(e.key);
+      if (ed) {
+        if (ed.first != null) { e.fpvFirst = ed.first - A.a; e.edited = true; }
+        if (ed.full != null) { e.fpvFull = ed.full - A.a; e.edited = true; }
+        e.excluded = !!ed.excluded;
+      }
+      if (e.fpvFirst != null && e.fpvFull != null && e.fpvFull >= e.fpvFirst && (e.edited || !e.status)) { e.ok = true; e.status = e.edited ? 'edited' : 'ok'; }
+      else if (e.edited && e.fpvFirst != null && !e.status) e.status = 'whole image not set';
+      const ms = f => (f - e.refFirst) * 1000 / fps;
       e.firstMs = e.fpvFirst != null ? ms(e.fpvFirst) : null;
       e.fullMs = e.ok ? ms(e.fpvFull) : null;
       e.fillMs = e.ok ? (e.fpvFull - e.fpvFirst) * 1000 / fps : null;
       events.push(e);
     });
-    if (!trig.length) msg.push('No flashes were detected in the reference box.');
   }
   const stat = arr => {
     if (!arr.length) return null;
@@ -718,11 +796,12 @@ function compute() {
     const sd = Math.sqrt(arr.reduce((s, v) => s + (v - mean) ** 2, 0) / Math.max(1, arr.length - 1));
     return { mean, sd, med: median(arr), min: Math.min(...arr), max: Math.max(...arr), n: arr.length };
   };
+  const use = events.filter(e => !e.excluded);
   R = {
-    fps, level, first, full, ref, fpv, events, msg, used,
-    sFirst: stat(events.filter(e => e.firstMs != null).map(e => e.firstMs)),
-    sFull: stat(events.filter(e => e.fullMs != null).map(e => e.fullMs)),
-    sFill: stat(events.filter(e => e.fillMs != null).map(e => e.fillMs)),
+    fps, level, first, full, refSig, fpvSig, events, msg, used,
+    sFirst: stat(use.filter(e => e.firstMs != null).map(e => e.firstMs)),
+    sFull: stat(use.filter(e => e.fullMs != null).map(e => e.fullMs)),
+    sFill: stat(use.filter(e => e.fillMs != null).map(e => e.fillMs)),
   };
 }
 
@@ -736,7 +815,7 @@ function renderResults() {
   kpi('kFirst', R.sFirst); kpi('kFull', R.sFull);
   $('#kScan').innerHTML = R.sFill ? `${fmt(R.sFill.mean)}<small>ms</small>` : '–';
   $('#kScanSub').textContent = R.sFill ? 'from first change to whole image' : '';
-  const okN = R.events.filter(e => e.ok).length;
+  const okN = R.events.filter(e => e.ok && !e.excluded).length;
   $('#kCount').textContent = `${okN} / ${R.events.length}`;
   $('#kCountSub').textContent = R.events.length ? 'complete / detected' : '';
   const frameMs = 1000 / R.fps;
@@ -752,7 +831,7 @@ function renderResults() {
     <td>${e.firstMs != null ? `<span class="ms">${fmt(e.firstMs)} ms</span><span class="fr">${e.fpvFirst - e.refFirst} fr</span>` : '–'}</td>
     <td>${e.fullMs != null ? `<span class="ms">${fmt(e.fullMs)} ms</span><span class="fr">${e.fpvFull - e.refFirst} fr</span>` : '–'}</td>
     <td>${e.fillMs != null ? `${fmt(e.fillMs)} ms` : '–'}</td>
-    <td class="${e.ok ? 'ok' : 'bad'}">${e.ok ? '✓ ok' : esc(e.status)}</td></tr>`).join('');
+    <td class="${e.excluded ? 'bad' : e.ok ? 'ok' : 'bad'}">${e.excluded ? 'excluded' : e.ok ? (e.edited ? '✓ set by you' : '✓ ok') : esc(e.status)}</td></tr>`).join('');
   drawOverview();
   if (selEv >= 0 && selEv < R.events.length) showDetail(selEv, true); else $('#detail').hidden = true;
 }
@@ -764,7 +843,7 @@ $('#csvBtn').addEventListener('click', () => {
   if (!R) return;
   const rows = [['flash', 'ref_first_frame', 'ref_full_frame', 'fpv_first_frame', 'fpv_full_frame', 'first_change_ms', 'whole_image_ms', 'fill_ms', 'status']];
   for (const e of R.events) rows.push([e.n, A.a + e.refFirst, e.refFull != null ? A.a + e.refFull : '', e.fpvFirst != null ? A.a + e.fpvFirst : '', e.fpvFull != null ? A.a + e.fpvFull : '',
-    e.firstMs != null ? e.firstMs.toFixed(2) : '', e.fullMs != null ? e.fullMs.toFixed(2) : '', e.fillMs != null ? e.fillMs.toFixed(2) : '', e.status]);
+    e.firstMs != null ? e.firstMs.toFixed(2) : '', e.fullMs != null ? e.fullMs.toFixed(2) : '', e.fillMs != null ? e.fillMs.toFixed(2) : '', e.excluded ? 'excluded' : e.status]);
   rows.push([]);
   rows.push(['capture_fps', R.fps]);
   if (R.sFirst) rows.push(['first_change_mean_ms', R.sFirst.mean.toFixed(2), 'median', R.sFirst.med.toFixed(2)]);
@@ -828,17 +907,18 @@ function lineChart(cv, o) {
   // series
   for (const s of o.series) {
     ctx.strokeStyle = s.color; ctx.lineWidth = 2; ctx.lineJoin = 'round'; ctx.beginPath();
-    const i0 = Math.max(0, Math.floor(o.x0)), i1 = Math.min(s.v.length - 1, Math.ceil(o.x1));
+    const off = s.off || 0, val = i => s.v[i - off];
+    const i0 = Math.max(off, Math.floor(o.x0)), i1 = Math.min(off + s.v.length - 1, Math.ceil(o.x1));
     for (let i = i0; i <= i1; i++) {
-      const x = X(i), y = Y(s.v[i]);
+      const x = X(i), y = Y(val(i));
       if (i === i0) ctx.moveTo(x, y);
-      else if (o.step) { ctx.lineTo(x, Y(s.v[i - 1])); ctx.lineTo(x, y); }
+      else if (o.step) { ctx.lineTo(x, Y(val(i - 1))); ctx.lineTo(x, y); }
       else ctx.lineTo(x, y);
     }
     ctx.stroke();
     if (o.dots) {
       for (let i = i0; i <= i1; i++) {
-        ctx.beginPath(); ctx.arc(X(i), Y(s.v[i]), 4, 0, Math.PI * 2);
+        ctx.beginPath(); ctx.arc(X(i), Y(val(i)), 4, 0, Math.PI * 2);
         ctx.fillStyle = s.color; ctx.fill(); ctx.lineWidth = 2; ctx.strokeStyle = COL.surface; ctx.stroke();
       }
     }
@@ -847,7 +927,7 @@ function lineChart(cv, o) {
   if (o.hover != null && o.hover >= o.x0 && o.hover <= o.x1) {
     const x = Math.round(X(o.hover)) + 0.5;
     ctx.strokeStyle = COL.ink2; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(x, pad.t); ctx.lineTo(x, Y(0)); ctx.stroke();
-    for (const s of o.series) { ctx.beginPath(); ctx.arc(X(o.hover), Y(s.v[o.hover]), 5, 0, Math.PI * 2); ctx.fillStyle = s.color; ctx.fill(); ctx.lineWidth = 2; ctx.strokeStyle = COL.surface; ctx.stroke(); }
+    for (const s of o.series) { const v = s.v[o.hover - (s.off || 0)]; if (v == null) continue; ctx.beginPath(); ctx.arc(X(o.hover), Y(v), 5, 0, Math.PI * 2); ctx.fillStyle = s.color; ctx.fill(); ctx.lineWidth = 2; ctx.strokeStyle = COL.surface; ctx.stroke(); }
   }
   return { X, Y, pad, pw, ph, w, h, invX: px => o.x0 + (px - pad.l) / pw * (o.x1 - o.x0) };
 }
@@ -855,9 +935,9 @@ function lineChart(cv, o) {
 const OV = { hover: null, geo: null };
 function drawOverview() {
   if (!R || $('#results').hidden) return;
-  const markers = R.events.map((e, i) => ({ x: e.refFirst, color: i === selEv ? COL.ink : (e.ok ? COL.ink2 : '#806000'), short: i !== selEv, width: i === selEv ? 2 : 1.5 }));
+  const markers = R.events.map((e, i) => ({ x: e.refFirst, color: i === selEv ? COL.ink : (e.ok && !e.excluded ? COL.ink2 : '#806000'), short: i !== selEv, width: i === selEv ? 2 : 1.5 }));
   OV.geo = lineChart($('#overview'), {
-    x0: 0, x1: A.N - 1, series: [{ v: R.ref.frac, color: COL.ref }, { v: R.fpv.frac, color: COL.fpv }],
+    x0: 0, x1: A.N - 1, series: [{ v: R.refSig, color: COL.ref }, { v: R.fpvSig, color: COL.fpv }],
     markers, ticks: { unit: ' s', scale: 1 / R.fps, origin: 0 }, hover: OV.hover,
   });
 }
@@ -875,7 +955,7 @@ $('#overview').addEventListener('pointermove', e => {
   const r = e.currentTarget.getBoundingClientRect(), px = e.clientX - r.left;
   const i = clamp(Math.round(OV.geo.invX(px)), 0, A.N - 1);
   if (i !== OV.hover) { OV.hover = i; drawOverview(); }
-  $('#ovTip').innerHTML = tipHtml(`frame ${A.a + i} · ${fmt(i / R.fps, 3)} s`, [[COL.ref, 'Reference', Math.round(R.ref.frac[i] * 100) + '%'], [COL.fpv, 'FPV screen', Math.round(R.fpv.frac[i] * 100) + '%']]);
+  $('#ovTip').innerHTML = tipHtml(`frame ${A.a + i} · ${fmt(i / R.fps, 3)} s`, [[COL.ref, 'Reference', Math.round(R.refSig[i] * 100) + '%'], [COL.fpv, 'FPV screen', Math.round(R.fpvSig[i] * 100) + '%']]);
   placeTip($('#ovTip'), e.currentTarget, px, e.clientY - r.top);
 });
 $('#overview').addEventListener('pointerleave', () => { OV.hover = null; $('#ovTip').hidden = true; drawOverview(); });
@@ -890,7 +970,7 @@ $('#overview').addEventListener('click', e => {
 const EV = { hover: null, geo: null, token: 0 };
 function evWindow(e) {
   const last = e.fpvFull ?? e.fpvFirst ?? Math.min(A.N - 1, e.refFirst + Math.round(R.fps * 0.1));
-  return { x0: Math.max(0, e.refFirst - 5), x1: Math.min(A.N - 1, Math.max(last + 6, e.refFirst + 12)) };
+  return { x0: Math.max(e.d0, e.refFirst - 5), x1: Math.min(e.end, Math.max(last + 6, e.refFirst + 12)) };
 }
 function drawEvChart() {
   if (selEv < 0 || !R) return;
@@ -899,7 +979,7 @@ function drawEvChart() {
   if (e.fpvFirst != null) markers.push({ x: e.fpvFirst, color: COL.fpv, label: `first change ${fmt(e.firstMs)} ms` });
   if (e.fpvFull != null) markers.push({ x: e.fpvFull, color: COL.ink, label: `whole image ${fmt(e.fullMs)} ms` });
   EV.geo = lineChart($('#evChart'), {
-    ...win, series: [{ v: R.ref.frac, color: COL.ref }, { v: R.fpv.frac, color: COL.fpv }], step: true, dots: true,
+    ...win, series: [{ v: e.rf, off: e.d0, color: COL.ref }, { v: e.ff, off: e.d0, color: COL.fpv }], step: true, dots: true,
     markers, ticks: { unit: ' ms', scale: 1000 / R.fps, origin: e.refFirst }, hover: EV.hover,
   });
 }
@@ -909,7 +989,7 @@ $('#evChart').addEventListener('pointermove', ev => {
   const r = ev.currentTarget.getBoundingClientRect(), px = ev.clientX - r.left;
   const i = clamp(Math.round(EV.geo.invX(px)), win.x0, win.x1);
   if (i !== EV.hover) { EV.hover = i; drawEvChart(); }
-  $('#evTip').innerHTML = tipHtml(`${fmt((i - e.refFirst) * 1000 / R.fps)} ms · frame ${A.a + i}`, [[COL.ref, 'Reference', Math.round(R.ref.frac[i] * 100) + '%'], [COL.fpv, 'FPV screen', Math.round(R.fpv.frac[i] * 100) + '%']]);
+  $('#evTip').innerHTML = tipHtml(`${fmt((i - e.refFirst) * 1000 / R.fps)} ms · frame ${A.a + i}`, [[COL.ref, 'Reference', Math.round(e.rf[i - e.d0] * 100) + '%'], [COL.fpv, 'FPV screen', Math.round(e.ff[i - e.d0] * 100) + '%']]);
   placeTip($('#evTip'), ev.currentTarget, px, ev.clientY - r.top);
 });
 $('#evChart').addEventListener('pointerleave', () => { EV.hover = null; $('#evTip').hidden = true; drawEvChart(); });
@@ -929,10 +1009,37 @@ async function showDetail(i, keepFilm) {
     k('Whole image changed', e.fullMs != null ? `${fmt(e.fullMs)}<small>ms</small>` : '–', e.fpvFull != null ? `${e.fpvFull - e.refFirst} frames · frame ${A.a + e.fpvFull}` : '') +
     k('Fill time', e.fillMs != null ? `${fmt(e.fillMs)}<small>ms</small>` : '–', 'first change → whole image') +
     k('Reference start', `<span class="mono" style="font-size:22px">#${A.a + e.refFirst}</span>`, e.refFull != null ? `whole reference after ${fmt((e.refFull - e.refFirst) * 1000 / R.fps)} ms` : '');
+  const ed = edits.get(e.key);
+  $('#detExclude').textContent = e.excluded ? 'Include this flash' : 'Exclude this flash';
+  $('#detReset').hidden = !(ed && (ed.first != null || ed.full != null));
   drawOverview();
   drawEvChart();
   drawScanMap(e);
-  if (!keepFilm || changed) await drawFilm(e);
+  if (!keepFilm || changed) await drawFilm(e); else markFilm(e);
+}
+function setEdit(e, patch) {
+  const ed = { ...(edits.get(e.key) || {}), ...patch };
+  edits.set(e.key, ed);
+  compute(); renderResults();
+}
+$('#detExclude').addEventListener('click', () => { if (!R || selEv < 0) return; const e = R.events[selEv]; setEdit(e, { excluded: !e.excluded }); });
+$('#detReset').addEventListener('click', () => { if (!R || selEv < 0) return; const e = R.events[selEv]; setEdit(e, { first: null, full: null }); });
+$('#film').addEventListener('click', ev => {
+  const b = ev.target.closest('button[data-set]'); if (!b || !R || selEv < 0) return;
+  const e = R.events[selEv], abs = A.a + +b.closest('.tile').dataset.j;
+  if (b.dataset.set === 'first') setEdit(e, { first: abs, ...(e.fpvFull != null && e.fpvFull + A.a < abs ? { full: abs } : {}) });
+  else setEdit(e, { full: abs, ...(e.fpvFirst == null || e.fpvFirst + A.a > abs ? { first: abs } : {}) });
+});
+function markFilm(e) {
+  for (const tile of $('#film').querySelectorAll('.tile')) {
+    const j = +tile.dataset.j;
+    tile.classList.toggle('k-ref', j === e.refFirst);
+    tile.classList.toggle('k-first', j === e.fpvFirst);
+    tile.classList.toggle('k-full', j === e.fpvFull);
+    tile.querySelector('.tag').textContent = j === e.fpvFull ? 'WHOLE IMAGE' : j === e.fpvFirst ? 'FIRST PIXEL' : j === e.refFirst ? 'REF START' : '';
+    const ms = (j - e.refFirst) * 1000 / R.fps;
+    tile.querySelector('.tms').textContent = `${ms >= 0 ? '+' : ''}${fmt(ms)} ms`;
+  }
 }
 
 function drawScanMap(e) {
@@ -943,8 +1050,9 @@ function drawScanMap(e) {
   let tmin = Infinity, tmax = -Infinity;
   if (e.fpvFirst != null) {
     for (let c = 0; c < r.cells; c++) {
-      if (!R.fpv.valid[c]) continue;
-      for (let j = e.refFirst; j < e.end; j++) if (r.data[j * r.cells + c] >= R.fpv.thr[c]) {
+      if (!e.Lf.valid[c]) continue;
+      const thr = e.Lf.lo[c] + R.level * (e.Lf.hi[c] - e.Lf.lo[c]);
+      for (let j = e.refFirst; j <= e.end; j++) if (r.data[j * r.cells + c] >= thr) {
         t[c] = (j - e.refFirst) * 1000 / R.fps; tmin = Math.min(tmin, t[c]); tmax = Math.max(tmax, t[c]); break;
       }
     }
@@ -970,12 +1078,12 @@ function drawScanMap(e) {
 async function drawFilm(e) {
   const token = ++EV.token, film = $('#film');
   film.innerHTML = '<div class="film-msg">Decoding frames…</div>';
-  const last = e.fpvFull ?? e.fpvFirst ?? Math.min(A.N - 1, e.refFirst + 10);
+  const last = Math.max(e.fpvFull ?? e.fpvFirst ?? 0, e.refFirst + Math.round(R.fps * 0.12));
   let frames = [];
-  for (let j = Math.max(0, e.refFirst - 1); j <= Math.min(A.N - 1, last + 1); j++) frames.push(j);
+  for (let j = Math.max(0, e.refFirst - 2); j <= Math.min(A.N - 1, last + 2); j++) frames.push(j);
   const key = new Set([e.refFirst - 1, e.refFirst, e.fpvFirst - 1, e.fpvFirst, e.fpvFirst + 1, e.fpvFull - 1, e.fpvFull, last + 1].filter(x => Number.isFinite(x)));
-  if (frames.length > 32) {
-    const step = frames.length / 24;
+  if (frames.length > 80) {
+    const step = frames.length / 70;
     const pick = new Set([...key].filter(x => x >= frames[0] && x <= frames[frames.length - 1]));
     for (let q = 0; q < frames.length; q += step) pick.add(frames[Math.floor(q)]);
     frames = [...pick].sort((x, y) => x - y);
@@ -1003,19 +1111,16 @@ async function drawFilm(e) {
   film.innerHTML = '';
   for (const j of frames) {
     const cs = tiles.get(j); if (!cs) continue;
-    const tile = document.createElement('div'); tile.className = 'tile';
-    let tag = '';
-    if (j === e.refFirst) { tile.classList.add('k-ref'); tag = 'REF START'; }
-    if (j === e.fpvFirst) { tile.classList.add('k-first'); tag = 'FIRST PIXEL'; }
-    if (j === e.fpvFull) { tile.classList.add('k-full'); tag = 'WHOLE IMAGE'; }
+    const tile = document.createElement('div'); tile.className = 'tile'; tile.dataset.j = j;
     const pair = document.createElement('div'); pair.className = 'pair';
-    cs.forEach(c => { c.style.height = '96px'; pair.append(c); });
-    const ms = (j - e.refFirst) * 1000 / R.fps;
-    tile.innerHTML = `<div class="tag">${tag}</div>`;
+    cs.forEach(c => { c.style.height = '72px'; pair.append(c); });
+    tile.innerHTML = '<div class="tag"></div>';
     tile.append(pair);
-    tile.insertAdjacentHTML('beforeend', `<div class="t">${ms >= 0 ? '+' : ''}${fmt(ms)} ms <span style="color:#777">#${A.a + j}</span></div>`);
+    tile.insertAdjacentHTML('beforeend', `<div class="t"><span class="tms"></span> <span style="color:#777">#${A.a + j}</span></div>
+      <div class="setbtns"><button data-set="first" title="The FPV screen starts to change in this frame">First</button><button data-set="full" title="The whole FPV screen is white in this frame">Whole</button></div>`);
     film.append(tile);
   }
+  markFilm(e);
 }
 
 function redrawAll() { drawOverview(); drawEvChart(); }
